@@ -58,6 +58,7 @@ const SETUP = {
 export default class MiguExtension extends Extension {
     enable() {
         this._pets = new Set();
+        this._trusted ??= new Set();
         this._service = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._service.export(Gio.DBus.session, PATH);
         this._name = Gio.DBus.session.own_name(
@@ -88,6 +89,7 @@ export default class MiguExtension extends Extension {
     disable() {
         this._locked = Main.sessionMode.isLocked;
         if (!this._locked) {
+            this._trusted = null;
             Gio.DBus.session.emit_signal(null, PATH, BUS_NAME, 'Chosen',
                 new GLib.Variant('(s)', ['leave']));
         }
@@ -198,14 +200,65 @@ export default class MiguExtension extends Extension {
         this._over = over;
     }
 
-    Pointer() {
-        const [x, y, buttons] = global.get_pointer();
-        this._aim(x, y);
-        return [x, y, buttons];
+    // Only the installed app gets an answer. It stays trusted while it runs,
+    // even if an update replaces its file.
+    _answer(invocation, reply) {
+        const sender = invocation.get_sender();
+        const finish = () => {
+            // The extension may have stopped in the meantime.
+            if (this._service && this._trusted?.has(sender)) {
+                invocation.return_value(reply(sender));
+            } else {
+                invocation.return_dbus_error('org.freedesktop.DBus.Error.AccessDenied',
+                    'The Shell extension only answers the installed app');
+            }
+        };
+        if (this._trusted.has(sender)) {
+            finish();
+            return;
+        }
+        Gio.DBus.session.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+            'org.freedesktop.DBus', 'GetConnectionUnixProcessID',
+            new GLib.Variant('(s)', [sender]), null, Gio.DBusCallFlags.NONE, -1, null,
+            (bus, result) => {
+                try {
+                    const [pid] = bus.call_finish(result).deepUnpack();
+                    if (this._isApp(pid))
+                        this._trusted?.add(sender);
+                } catch {
+                    // It has left already, or its program cannot be read.
+                }
+                finish();
+            });
+    }
+
+    _isApp(pid) {
+        const app = Shell.AppSystem.get_default().lookup_app(`${APP_ID}.desktop`);
+        if (!app)
+            return false;
+        const [, [command]] = GLib.shell_parse_argv(app.get_app_info().get_commandline());
+        const program = GLib.find_program_in_path(command.replaceAll('%%', '%'));
+        const id = path => Gio.File.new_for_path(path)
+            .query_info('id::file', Gio.FileQueryInfoFlags.NONE, null)
+            .get_attribute_string('id::file');
+        return !!program && id(program) === id(`/proc/${pid}/exe`);
+    }
+
+    PointerAsync(_, invocation) {
+        this._answer(invocation, () => {
+            const [x, y, buttons] = global.get_pointer();
+            this._aim(x, y);
+            return new GLib.Variant('(iiu)', [x, y, buttons]);
+        });
+    }
+
+    WindowsAsync(_, invocation) {
+        this._answer(invocation, () =>
+            new GLib.Variant('(a(tiiiibb))', [this._windows()]));
     }
 
     // From front to back, in stage pixels.
-    Windows() {
+    _windows() {
         const windows = [];
         for (const actor of global.get_window_actors().reverse()) {
             const window = actor.meta_window;
@@ -227,7 +280,13 @@ export default class MiguExtension extends Extension {
     // The app asks for this only if nothing shows its usual tray icon. It sends
     // the whole menu again when a choice changes.
     ShowMenuAsync([entries], invocation) {
-        const app = invocation.get_sender();
+        this._answer(invocation, app => {
+            this._showMenu(app, entries);
+            return null;
+        });
+    }
+
+    _showMenu(app, entries) {
         // Sending one home is only there while there are several.
         const layout = entries.map(([id]) => id).join();
         if (this._app !== app || this._layout !== layout) {
@@ -240,7 +299,6 @@ export default class MiguExtension extends Extension {
         }
         for (const [id, , , state] of entries)
             this._items.get(id)?.show(state === 1);
-        invocation.return_value(null);
     }
 
     _addMenu(entries) {

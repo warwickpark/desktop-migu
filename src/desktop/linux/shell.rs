@@ -51,7 +51,18 @@ pub fn get() -> Option<&'static Arc<Shell>> {
             if !set("WAYLAND_DISPLAY") || !set("DISPLAY") {
                 return None;
             }
-            let shell = Arc::new(Shell::connect().ok()?);
+            let shell = match Shell::connect() {
+                Ok(shell) => Arc::new(shell),
+                Err(error) => {
+                    // A build that is not the installed one gets no answers.
+                    if let zbus::Error::MethodError(name, Some(reason), _) = &error
+                        && name.as_str().ends_with(".AccessDenied")
+                    {
+                        eprintln!("{reason}");
+                    }
+                    return None;
+                }
+            };
             let worker = shell.clone();
             thread::spawn(move || worker.run());
             Some(shell)
