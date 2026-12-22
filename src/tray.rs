@@ -10,7 +10,7 @@ pub enum Command {
 
 pub type Proxy = winit::event_loop::EventLoopProxy<Command>;
 
-fn open_website() {
+pub fn open_website() {
     use std::process::Command;
 
     // Some desktop launchers wait for the browser to close.
@@ -144,6 +144,7 @@ mod native {
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
+    use crate::desktop::shell;
     use anyhow::Result;
     use ksni::{
         Icon, MenuItem,
@@ -152,7 +153,7 @@ mod native {
     };
     use std::sync::Mutex;
 
-    struct Item {
+    pub struct Item {
         language: Language,
         sound: bool,
         icon: Vec<Icon>,
@@ -206,7 +207,11 @@ mod native {
         }
     }
 
-    pub struct Tray(Handle<Item>);
+    pub enum Tray {
+        Item(Handle<Item>),
+        /// GNOME shows no tray icons by itself, so the extension has a menu.
+        Panel(&'static shell::Shell),
+    }
 
     impl Tray {
         pub fn new(language: Language, sound: bool, proxy: Proxy) -> Result<Self> {
@@ -225,17 +230,31 @@ mod native {
                     })
                 })
                 .collect::<Result<_>>()?;
+            let fallback = proxy.clone();
             let item = Item {
                 language,
                 sound,
                 icon,
                 proxy: Mutex::new(proxy),
             };
-            Ok(Self(item.spawn()?))
+            match (item.spawn(), shell::get()) {
+                (Ok(item), _) => Ok(Self::Item(item)),
+                (Err(_), Some(shell)) => {
+                    shell.listen(fallback)?;
+                    shell.show_menu(language.strings(), sound);
+                    Ok(Self::Panel(shell))
+                }
+                (Err(e), None) => Err(e.into()),
+            }
         }
 
         pub fn set_sound(&self, on: bool) {
-            self.0.update(|item| item.sound = on);
+            match self {
+                Self::Item(item) => {
+                    item.update(|item| item.sound = on);
+                }
+                Self::Panel(shell) => shell.set_sound(on),
+            }
         }
     }
 }

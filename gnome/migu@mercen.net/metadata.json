@@ -1,0 +1,7 @@
+{
+  "uuid": "migu@mercen.net",
+  "name": "Desktop Migu",
+  "description": "Lets Desktop Migu find the pointer and sit on windows in a Wayland session.",
+  "url": "https://github.com/mercen-lee/desktop-migu",
+  "shell-version": ["46", "47", "48", "49", "50", "51"]
+}
