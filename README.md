@@ -16,8 +16,8 @@
 1. 저장소를 받아 확장을 설치합니다.
 
    ```sh
-   git clone https://github.com/warwickpark/desktop-migu.git
-   cd desktop-migu
+   git clone https://github.com/warwickpark/desktop-migu-gnome.git
+   cd desktop-migu-gnome
    tools/install-gnome.sh
    ```
 
