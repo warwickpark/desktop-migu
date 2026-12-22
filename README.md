@@ -1,3 +1,45 @@
+# Desktop Migu · GNOME Wayland 포크
+
+[mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu)를 포크해 GNOME Wayland의 바탕화면에서도 밐빵이가 돌아다니게 한 버전입니다. 캐릭터와 앱은 모두 원작자의 작업이며, 원본 README는 [아래](#desktop-migu)에 있습니다.
+
+## 원본과 다른 점
+
+- **GNOME Wayland 지원**: 원본은 Wayland에서 창 모드로만 열립니다. 여기서는 작은 셸 확장이 커서와 창의 위치를 알려 주어 바탕화면에서 놀고 창 위에 앉습니다.
+- **상단 막대 메뉴**: 트레이 아이콘을 보여 주는 확장이 없으면 소리, 홈페이지, 종료 메뉴가 상단 막대에 나타납니다.
+- **모니터 이동**: Linux에서는 밐빵이를 들거나 커서에 매단 채 다른 모니터로 데려갈 수 있습니다.
+- **소리 출력**: Linux에서는 PipeWire나 PulseAudio를 먼저 사용해 시스템에서 고른 출력 장치로 소리가 납니다.
+
+## GNOME에서 실행하기
+
+이 포크는 빌드된 파일을 배포하지 않습니다. 아래 원본 README의 ZIP에는 이 변경이 들어 있지 않으니 소스에서 빌드하세요. [Rust와 Cargo](https://rustup.rs/), ALSA와 X11 개발 라이브러리, Xwayland가 필요합니다.
+
+1. 저장소를 받아 확장을 설치합니다.
+
+   ```sh
+   git clone https://github.com/warwickpark/desktop-migu.git
+   cd desktop-migu
+   tools/install-gnome.sh
+   ```
+
+2. 로그아웃했다가 다시 로그인합니다.
+3. 밐빵이를 실행합니다.
+
+   ```sh
+   cargo run --release --locked
+   ```
+
+업데이트한 뒤 확장이 바뀌었다면 1번의 설치 스크립트를 다시 실행하고 재로그인하세요. 창 모드로 열리면 `gnome-extensions info migu@mercen.net`으로 확장이 켜져 있는지 확인하세요.
+
+## 알아둘 점
+
+- GNOME 51.2에서 확인했습니다. 확장은 GNOME 46~51에 설치할 수 있지만, 현재 버전을 46~50에서 확인하지는 않았습니다.
+- 화면 배율 100%를 기준으로 만들었습니다. 다른 배율에서는 위치가 어긋날 수 있습니다.
+- 앱을 켜면 주 모니터에서 시작합니다. 혼자 걸어서 다른 모니터로 가거나, 다른 모니터에서 부를 때 오지는 않습니다.
+- 확장이 켜져 있는 동안에는 같은 세션의 다른 앱도 D-Bus로 커서와 창의 위치를 읽을 수 있습니다. 창 제목과 앱 이름은 내보내지 않습니다.
+- GNOME이 아닌 Wayland 환경에서는 원본처럼 창 모드로 열립니다.
+
+---
+
 # Desktop Migu
 
 <img align="right" src="web/public/images/still.png" alt="앉아 있는 밐빵이" width="160">
@@ -25,22 +67,9 @@ cargo run --release --locked
 | --- | --- |
 | macOS | 배포 스크립트는 현재 Mac의 아키텍처로 빌드합니다. 웹사이트에서 제공하는 빌드는 Apple Silicon용입니다. |
 | Windows | 데스크톱 모드에는 DirectX 12가 필요합니다. |
-| Linux | 빌드에 ALSA와 X11 개발 라이브러리가 필요합니다. 데스크톱 모드는 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. GNOME Wayland에서는 [확장](#gnome-wayland)이 필요하고, 그 밖의 Wayland에서는 창 모드로 열립니다. |
+| Linux | 빌드에 ALSA와 X11 개발 라이브러리가 필요합니다. 데스크톱 모드는 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. GNOME Wayland는 [위의 안내](#gnome에서-실행하기)를 따르고, 그 밖의 Wayland에서는 창 모드로 열립니다. |
 
 창 안에서만 놀려면 명령 끝에 `-- --windowed`를, 튜토리얼을 다시 보려면 `-- --tutorial`을 붙이세요. 테스트는 `cargo test --release --locked`로 실행합니다.
-
-### GNOME Wayland
-
-Wayland는 다른 창과 커서의 위치를 앱에 알려 주지 않습니다. GNOME 46~51에서는 작은 셸 확장이 대신 알려 줍니다.
-
-```sh
-tools/install-gnome.sh
-```
-
-로그아웃했다가 다시 로그인한 뒤 실행하세요. 밐빵이는 Xwayland에서 움직이며, 트레이를 보여 주는 확장이 없으면 상단 막대에 메뉴가 나타납니다. 확장이 없거나 꺼져 있으면 창 모드로 열립니다.
-
-- 화면 배율 100%를 기준으로 만들었습니다. 다른 배율에서는 위치가 어긋날 수 있습니다.
-- 확장이 켜져 있는 동안에는 같은 세션의 다른 앱도 D-Bus로 커서와 창의 위치를 읽을 수 있습니다. 창 제목과 앱 이름은 내보내지 않습니다.
 
 ### 웹 데모
 
