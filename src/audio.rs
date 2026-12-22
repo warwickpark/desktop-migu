@@ -160,19 +160,31 @@ pub struct Output {
 }
 impl Output {
     pub fn open() -> Result<Self> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .context("No audio output")?;
+        let host = cpal::default_host();
+        // Without an ALSA default for it, the default device is the first sound
+        // card itself. The sound server follows the output chosen in settings.
+        #[cfg(target_os = "linux")]
+        for name in ["pipewire", "pulse"] {
+            let server = host
+                .output_devices()?
+                .find(|device| device.name().is_ok_and(|n| n == name));
+            if let Some(output) = server.and_then(|device| Self::on(&device).ok()) {
+                return Ok(output);
+            }
+        }
+        Self::on(&host.default_output_device().context("No audio output")?)
+    }
+    fn on(device: &cpal::Device) -> Result<Self> {
         let cfg = device.default_output_config()?;
         let controls = Arc::new(Controls::default());
         let config = cfg.config();
         let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => stream::<f32>(&device, &config, controls.clone()),
-            cpal::SampleFormat::I16 => stream::<i16>(&device, &config, controls.clone()),
-            cpal::SampleFormat::U16 => stream::<u16>(&device, &config, controls.clone()),
-            cpal::SampleFormat::I32 => stream::<i32>(&device, &config, controls.clone()),
-            cpal::SampleFormat::I24 => stream::<cpal::I24>(&device, &config, controls.clone()),
-            cpal::SampleFormat::F64 => stream::<f64>(&device, &config, controls.clone()),
+            cpal::SampleFormat::F32 => stream::<f32>(device, &config, controls.clone()),
+            cpal::SampleFormat::I16 => stream::<i16>(device, &config, controls.clone()),
+            cpal::SampleFormat::U16 => stream::<u16>(device, &config, controls.clone()),
+            cpal::SampleFormat::I32 => stream::<i32>(device, &config, controls.clone()),
+            cpal::SampleFormat::I24 => stream::<cpal::I24>(device, &config, controls.clone()),
+            cpal::SampleFormat::F64 => stream::<f64>(device, &config, controls.clone()),
             other => anyhow::bail!("Unsupported sample format {other:?}"),
         }?;
         stream.play()?;

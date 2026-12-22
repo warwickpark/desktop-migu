@@ -1,5 +1,6 @@
 // Wayland hides the pointer and other windows from applications. This tells
 // Desktop Migu where they are, and nothing else: no titles, names or contents.
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -56,6 +57,8 @@ export default class MiguExtension extends Extension {
         this._hideMenu();
         global.display.disconnect(this._created);
         this._created = null;
+        this._pet = null;
+        this._over = false;
         Gio.DBus.session.unown_name(this._name);
         this._name = null;
         this._service.unexport();
@@ -70,12 +73,28 @@ export default class MiguExtension extends Extension {
     // tutorial is a normal window and stays where it is.
     _adopt(window) {
         if (this._own(window) &&
-            window.get_window_type() === Meta.WindowType.UTILITY)
+            window.get_window_type() === Meta.WindowType.UTILITY) {
             window.stick();
+            this._pet = window;
+        }
+    }
+
+    // The app opens her window to clicks only while the pointer is on her. The
+    // Shell does not notice that by itself and would still send the first click
+    // to whatever was there before. A new layout makes it look again.
+    _aim(x, y) {
+        const actor = this._pet?.get_compositor_private();
+        const hit = actor &&
+            global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        const over = !!hit && actor.contains(hit);
+        if (over !== this._over)
+            actor?.queue_relayout();
+        this._over = over;
     }
 
     Pointer() {
         const [x, y, buttons] = global.get_pointer();
+        this._aim(x, y);
         return [x, y, buttons];
     }
 

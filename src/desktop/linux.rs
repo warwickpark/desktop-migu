@@ -276,8 +276,26 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 .first()
                 .copied()
                 .unwrap_or(0) as usize;
+            // The standard property has one area for all displays together. GNOME
+            // also lists one for each of them.
+            let each = connection.cardinals(
+                connection.root(),
+                connection.atom(&format!("_GTK_WORKAREAS_D{current}")),
+            );
+            let inside = |v: &&[c_ulong]| {
+                let (x, y) = (
+                    v[0] as i32 - monitor_origin.x,
+                    v[1] as i32 - monitor_origin.y,
+                );
+                (0..monitor_size.width as i32).contains(&x)
+                    && (0..monitor_size.height as i32).contains(&y)
+            };
             let work = connection.cardinals(connection.root(), connection.atom("_NET_WORKAREA"));
-            let Some(values) = work.get(current * 4..current * 4 + 4) else {
+            let Some(values) = each
+                .chunks_exact(4)
+                .find(inside)
+                .or_else(|| work.get(current * 4..current * 4 + 4))
+            else {
                 return fallback;
             };
             let left = monitor_origin.x.max(values[0] as i32);

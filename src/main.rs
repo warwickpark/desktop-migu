@@ -265,6 +265,10 @@ impl Stage {
         let now = Instant::now();
         desktop.refresh(&pane.window, now);
         pane.window.set_visible(true);
+        // An X11 window manager ignores the level of a window it has not seen.
+        #[cfg(target_os = "linux")]
+        pane.window
+            .set_window_level(winit::window::WindowLevel::AlwaysOnTop);
         let pane = std::mem::replace(&mut self.pane, pane);
         self.pane.resize(&self.renderer.d);
         let (view, limits) = stage(&self.pane, true, None);
@@ -321,7 +325,38 @@ impl Stage {
         }
         self.pane.window.request_redraw();
     }
-    // Follow the hand that took her out of the tutorial until it lets go.
+    // The window covers one display. Bring it along when the hand takes her to
+    // another one. Only the origin of her world changes, as in `graduate`.
+    #[cfg(target_os = "linux")]
+    fn cross(&mut self) {
+        if !matches!(
+            self.pet.brain.act,
+            brain::Action::Hold | brain::Action::Hang
+        ) {
+            return;
+        }
+        let (Some(desktop), Some(hand)) = (&mut self.desktop, self.pet.brain.pointer) else {
+            return;
+        };
+        let now = Instant::now();
+        let Some(([w, h], at)) = desktop.cross(&self.pane.window, now) else {
+            return;
+        };
+        let view = desktop::view(w, h, self.pane.dpi(), 1.);
+        let (by, _) = desktop::hand_over(&self.view, &view, hand, at);
+        self.pet.relocate(by);
+        self.pet.brain.limits = view.limits();
+        // The surface keeps its size until the system has resized the window.
+        self.view = View {
+            size: self.pane.size(),
+            ..view
+        };
+        desktop.scan(now, false);
+        desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+        // Positions reported by a window on the move are ambiguous.
+        desktop.carried = desktop.pressed;
+    }
+    // Follow the hand that brought her to this window until it lets go.
     fn carry(&mut self) {
         let Some(desktop) = self.desktop.as_mut().filter(|d| d.carried) else {
             return;
@@ -387,6 +422,12 @@ impl Stage {
     // Native mouse events stop as soon as the surface passes clicks through.
     // Sample position only, so a wave in empty space can still summon Migu.
     fn poll_desktop(&mut self) -> Result<()> {
+        let waiting = self.waiting.as_ref().map(|(_, desktop)| desktop);
+        if let Some(desktop) = self.desktop.as_ref().or(waiting) {
+            desktop.watch();
+        }
+        #[cfg(target_os = "linux")]
+        self.cross();
         self.carry();
         self.watch_lesson();
         let Some(desktop) = &mut self.desktop else {

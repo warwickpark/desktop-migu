@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use winit::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
     event_loop::ActiveEventLoop,
+    monitor::MonitorHandle,
     window::{Window, WindowAttributes, WindowButtons, WindowLevel},
 };
 
@@ -40,6 +41,8 @@ struct WorkArea {
 
 pub struct Desktop {
     area: WorkArea,
+    // The display she was carried to. She starts on the primary one.
+    monitor: Option<MonitorHandle>,
     next_layout: Instant,
     next_windows: Instant,
     windows: Vec<WindowRect>,
@@ -110,6 +113,7 @@ impl Desktop {
         let area = platform::work_area(&el.primary_monitor()?)?;
         Some(Self {
             area,
+            monitor: None,
             next_layout: Instant::now() + Duration::from_secs(1),
             next_windows: Instant::now(),
             windows: Vec::new(),
@@ -174,6 +178,14 @@ impl Desktop {
         Some(cursor - Vec2::new((corner.x - area.x) as f32, (corner.y - area.y) as f32))
     }
 
+    /// Keep the next answer about the mouse and windows fresh.
+    pub fn watch(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(shell) = shell::get() {
+            shell.watch();
+        }
+    }
+
     /// Where the hand carrying her is, and whether it still holds on.
     pub fn hand(&self) -> (Option<Vec2>, bool) {
         (platform::cursor(&self.area), platform::button())
@@ -185,14 +197,49 @@ impl Desktop {
         macos::leave_dock();
     }
 
-    // Follow changes to the menu bar, Dock, taskbar or primary display.
+    /// Take the window to the display under the cursor, if that is another one.
+    /// Returns its size and the cursor in its pixels.
+    #[cfg(target_os = "linux")]
+    pub fn cross(&mut self, window: &Window, now: Instant) -> Option<([u32; 2], Vec2)> {
+        let cursor = platform::cursor(&self.area)?;
+        let origin = self.area.origin;
+        let (x, y) = (cursor.x as i32 + origin.x, cursor.y as i32 + origin.y);
+        let monitor = window.available_monitors().find(|m| {
+            let (at, size) = (m.position(), m.size());
+            (at.x..at.x + size.width as i32).contains(&x)
+                && (at.y..at.y + size.height as i32).contains(&y)
+        })?;
+        if Some(&monitor) == self.monitor.as_ref().or(window.primary_monitor().as_ref()) {
+            return None;
+        }
+        self.area = platform::work_area(&monitor)?;
+        self.monitor = Some(monitor);
+        self.next_windows = now;
+        // The window manager may push back a window that does not fit yet.
+        let _ = window.request_inner_size(self.area.size);
+        window.set_outer_position(self.area.origin);
+        let origin = self.area.origin;
+        Some((
+            self.area.size.into(),
+            Vec2::new((x - origin.x) as f32, (y - origin.y) as f32),
+        ))
+    }
+
+    // Follow changes to the menu bar, Dock, taskbar or display. She returns to
+    // the primary one if hers is gone.
     pub fn refresh(&mut self, window: &Window, now: Instant) {
         if now < self.next_layout || self.pressed {
             return;
         }
         self.next_layout = now + Duration::from_secs(1);
-        if let Some(area) = window
-            .primary_monitor()
+        self.monitor = self
+            .monitor
+            .take()
+            .and_then(|old| window.available_monitors().find(|m| *m == old));
+        if let Some(area) = self
+            .monitor
+            .clone()
+            .or_else(|| window.primary_monitor())
             .as_ref()
             .and_then(platform::work_area)
             && area != self.area
