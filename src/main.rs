@@ -130,6 +130,26 @@ impl PaneTarget {
     }
 }
 
+fn surface_format(
+    formats: &[wgpu::TextureFormat],
+    transparent: bool,
+) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat::*;
+
+    // Mesa can list Rgba16Unorm before the 8-bit formats. Stick to blendable
+    // formats supported by the default device, in the same order for both panes.
+    [
+        Bgra8Unorm,
+        Rgba8Unorm,
+        Bgra8UnormSrgb,
+        Rgba8UnormSrgb,
+        Rgba16Float,
+        Rgb10a2Unorm, // Two alpha bits are only enough for an opaque window.
+    ]
+    .into_iter()
+    .find(|&format| (!transparent || format != Rgb10a2Unorm) && formats.contains(&format))
+}
+
 /// A native surface and what it shows.
 struct Pane {
     // The surface must drop before the Wayland layer it was created from.
@@ -166,9 +186,8 @@ impl Pane {
             let alpha = alpha.or_else(|| desktop::x11_gl_alpha(target.winit_window()?, adapter));
             config.alpha_mode = alpha.context("Transparent window unavailable. Try --windowed")?;
         }
-        if let Some(&format) = capabilities.formats.iter().find(|t| !t.is_srgb()) {
-            config.format = format;
-        }
+        config.format = surface_format(&capabilities.formats, transparent)
+            .context("No compatible window format")?;
         config.present_mode = wgpu::PresentMode::Fifo;
         // The overlay only draws when something changed. Waiting in line for
         // the screen would leave her a frame further behind a moving window.

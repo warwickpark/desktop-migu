@@ -8,6 +8,40 @@ use brain::{Action, Action::*, DT, Intent};
 use glam::{Vec2, Vec3};
 use std::{collections::BTreeMap, path::PathBuf, sync::OnceLock};
 
+#[test]
+fn surface_format_handles_mesa_listing_16_bit_unorm_first() {
+    use wgpu::TextureFormat::*;
+
+    let formats = [
+        Bgra8UnormSrgb,
+        Rgba8UnormSrgb,
+        Rgba16Unorm,
+        Rgb10a2Unorm,
+        Bgra8Unorm,
+        Rgba8Unorm,
+        Rgba16Float,
+    ];
+    for transparent in [false, true] {
+        assert_eq!(surface_format(&formats, transparent), Some(Bgra8Unorm));
+        assert_eq!(
+            surface_format(&[Rgba16Unorm, Rgba8Unorm], transparent),
+            Some(Rgba8Unorm)
+        );
+        assert_eq!(surface_format(&[Rgba16Unorm], transparent), None);
+    }
+}
+
+#[test]
+fn surface_format_preserves_overlay_alpha() {
+    use wgpu::TextureFormat::*;
+
+    let formats = [Rgb10a2Unorm, Rgba16Float, Bgra8UnormSrgb];
+    assert_eq!(surface_format(&formats, true), Some(Bgra8UnormSrgb));
+    assert_eq!(surface_format(&formats[..2], true), Some(Rgba16Float));
+    assert_eq!(surface_format(&[Rgb10a2Unorm], true), None);
+    assert_eq!(surface_format(&[Rgb10a2Unorm], false), Some(Rgb10a2Unorm));
+}
+
 fn rig() -> &'static Rig {
     static R: OnceLock<Rig> = OnceLock::new();
     R.get_or_init(|| Rig::load().unwrap())
