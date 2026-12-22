@@ -6,11 +6,13 @@ use anyhow::{Context, Result, ensure};
 use glam::Vec2;
 use serde_json::Value;
 use std::{
+    cell::RefCell,
     env, fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process,
+    rc::{Rc, Weak},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -99,8 +101,24 @@ pub struct Kwin {
 }
 
 impl Kwin {
+    // One script per process. Dropping any one overlay must not unload the
+    // script while another is still using its cursor and window snapshots.
+    pub fn shared() -> Option<Rc<Self>> {
+        thread_local! {
+            static ACTIVE: RefCell<Weak<Kwin>> = const { RefCell::new(Weak::new()) };
+        }
+        ACTIVE.with(|active| {
+            if let Some(kwin) = active.borrow().upgrade() {
+                return Some(kwin);
+            }
+            let kwin = Rc::new(Self::connect()?);
+            *active.borrow_mut() = Rc::downgrade(&kwin);
+            Some(kwin)
+        })
+    }
+
     /// `None` when this is not a KWin session.
-    pub fn connect() -> Option<Self> {
+    fn connect() -> Option<Self> {
         let bus = Connection::session().ok()?;
         let kwin = zbus::blocking::fdo::DBusProxy::new(&bus)
             .ok()?

@@ -164,7 +164,7 @@ pub fn requested() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{shell, single, start_over, x11_adapter, x11_gl_alpha};
+pub use linux::{launch_count, shell, start_over, x11_adapter, x11_gl_alpha};
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 
@@ -242,6 +242,19 @@ impl Desktop {
     #[cfg(target_os = "linux")]
     pub fn layer(&self) -> Option<Rc<RefCell<wayland::Layer>>> {
         platform::layer(&self.state)
+    }
+
+    pub fn same_screen(&self, other: &Self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let (Some(a), Some(b)) = (self.layer(), other.layer()) {
+            return a.borrow().same_output(&b.borrow());
+        }
+        self.screens.first().is_some_and(|(screen, _)| {
+            other
+                .screens
+                .first()
+                .is_some_and(|(peer, _)| screen == peer)
+        })
     }
 
     fn area(&self) -> WorkArea {

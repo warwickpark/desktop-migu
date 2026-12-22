@@ -204,6 +204,9 @@ pub struct Brain {
     hop_target: f32,
     next_turn: f32,
     gaze_offset: f32,
+    // Kept apart from the user's pointer so a friend can receive a wave
+    // without turning the rest of the interaction system into a fake cursor.
+    greeting_toward: Option<f32>,
 }
 impl Brain {
     pub fn new(seed: u64, limits: Vec2) -> Self {
@@ -276,6 +279,7 @@ impl Brain {
             hop_target: 0.,
             next_turn: 1.2,
             gaze_offset: 0.,
+            greeting_toward: None,
         }
     }
     fn random(&mut self) -> f32 {
@@ -408,6 +412,46 @@ impl Brain {
             0.
         }
     }
+
+    /// Whether a nearby companion may start a brief greeting without
+    /// interrupting play, a tutorial, or a reaction already in progress.
+    pub fn can_greet(&self) -> bool {
+        let nearby_active_pointer = self.pointer.is_some_and(|pointer| {
+            (pointer - Vec2::new(self.x, self.floor() + 1.08)).length() < 1.4
+                && self.clock < self.horizon + 0.5
+        });
+        matches!(self.act, Rest | Stand | Watch)
+            && self.clock >= 0.5
+            && !self.manual
+            && !self.attentive
+            && !self.settled
+            && self.hold.is_none()
+            && self.tail_grip.is_none()
+            && !self.chase_active
+            && self.spin.dizzy <= 0.
+            && (self.y - self.floor()).abs() < 0.01
+            && !nearby_active_pointer
+            && self.mood.fatigue < 0.8
+            && self.mood.irritation < 0.45
+    }
+
+    /// Turn toward a companion and wave. Calls made after the situation has
+    /// changed are harmless, which keeps coordination outside the brain
+    /// straightforward.
+    pub fn greet(&mut self, toward: f32) {
+        if !self.can_greet() || !toward.is_finite() || toward == 0. {
+            return;
+        }
+        self.greeting_toward = Some(toward.signum());
+        self.go(Wave);
+    }
+
+    /// A companion-initiated greeting, including the short stand-up lead-in.
+    /// Coordinators use this to avoid replying after user input interrupted it.
+    pub fn is_greeting(&self) -> bool {
+        self.greeting_toward.is_some() && matches!(self.act, Rise | Wave)
+    }
+
     pub fn enter(&mut self, next: Action) {
         let next = match next {
             _ if !self.settled => next,
@@ -416,6 +460,9 @@ impl Brain {
             | Cry | Delight => next,
             _ => Rest,
         };
+        if !matches!(next, Wave | Rise) {
+            self.greeting_toward = None;
+        }
         self.fringe_upset = match next {
             Fix => self.act == Brush,
             Stamp | Sulk => self.fringe_upset,
@@ -500,11 +547,11 @@ impl Brain {
                 self.next_meet = self.clock + 5.;
                 // Raise the near sleeve so the face stays visible. Keep
                 // this hand throughout the wave even if the cursor crosses.
-                self.side = if self.pointer.is_some_and(|p| p.x > self.x + 0.08) {
-                    -1.
-                } else {
-                    1.
-                };
+                let right = self.greeting_toward.map_or_else(
+                    || self.pointer.is_some_and(|p| p.x > self.x + 0.08),
+                    |toward| toward > 0.,
+                );
+                self.side = if right { -1. } else { 1. };
             }
             Hang => {
                 self.next_meet = self.clock + 9.;
@@ -943,7 +990,9 @@ impl Brain {
             self.gaze_offset = (self.random() - 0.5) * 0.51;
             self.next_turn = self.clock + 1.3 + self.random() * 2.2;
         }
-        let want = if active || self.chase_active {
+        let want = if let Some(toward) = self.greeting_toward.filter(|_| self.act == Wave) {
+            Vec2::new(toward * 0.78, 0.)
+        } else if active || self.chase_active {
             Vec2::new(
                 ((pt.x - self.x) * 0.68).clamp(-1., 1.),
                 ((pt.y - self.y - if self.seated { 0.66 } else { 1.08 }) * 0.9).clamp(-1., 1.),
@@ -1299,6 +1348,57 @@ mod tests {
             anchor: -3.,
         });
         b.y = b.floor();
+    }
+
+    #[test]
+    fn companion_greeting_waits_for_idle_and_faces_the_friend() {
+        for toward in [-1., 1.] {
+            let mut brain = Brain::new(31, Vec2::splat(3.));
+            brain.clock = 0.5;
+            assert!(brain.can_greet());
+
+            brain.greet(toward);
+            assert_eq!(brain.act, Rise);
+            assert!(brain.is_greeting());
+            while brain.act == Rise {
+                brain.tick();
+            }
+            assert_eq!(brain.act, Wave);
+            assert!(brain.is_greeting());
+            assert_eq!(brain.side, -toward);
+            for _ in 0..4 {
+                brain.tick();
+            }
+            assert!(brain.look.x * toward > 0.);
+        }
+    }
+
+    #[test]
+    fn companion_greeting_never_interrupts_recent_or_direct_play() {
+        let mut brain = Brain::new(37, Vec2::splat(3.));
+        brain.clock = 0.5;
+        brain.pointer_event(Vec2::new(0., 1.), Vec2::ZERO);
+        assert!(!brain.can_greet());
+        brain.greet(1.);
+        assert_eq!(brain.act, Rest);
+
+        brain.horizon = 0.;
+        brain.enter(Hold);
+        assert!(!brain.can_greet());
+        brain.greet(-1.);
+        assert_eq!(brain.act, Hold);
+        assert!(!brain.is_greeting());
+    }
+
+    #[test]
+    fn distant_pointer_does_not_block_a_companion_greeting() {
+        let mut brain = Brain::new(41, Vec2::splat(4.));
+        brain.clock = 0.5;
+        brain.pointer_event(Vec2::new(3.5, 3.5), Vec2::ZERO);
+        assert!(brain.can_greet());
+
+        brain.pointer_event(Vec2::new(0., 1.08), Vec2::ZERO);
+        assert!(!brain.can_greet());
     }
 
     #[test]

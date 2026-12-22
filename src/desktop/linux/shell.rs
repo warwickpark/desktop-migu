@@ -171,6 +171,8 @@ impl Shell {
             for message in chosen {
                 let command = match message.body().deserialize::<&str>() {
                     Ok("sound") => Command::ToggleSound,
+                    Ok("add") => Command::Add,
+                    Ok("remove") => Command::Remove,
                     Ok("quit") => Command::Quit,
                     // The Shell also restarts an extension when another one is
                     // turned off. Only go if it does not come back.
@@ -182,7 +184,7 @@ impl Shell {
                         Command::Quit
                     }
                     Ok("website") => {
-                        crate::tray::open_website();
+                        crate::tray::open_url(crate::tray::WEBSITE);
                         continue;
                     }
                     Ok(id) => match id.strip_prefix(SIZE).and_then(|size| size.parse().ok()) {

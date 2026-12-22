@@ -690,6 +690,10 @@ impl Layer {
         events
     }
 
+    pub(super) fn same_output(&self, other: &Self) -> bool {
+        self.output_global.is_some() && self.output_global == other.output_global
+    }
+
     fn output_scale(&self) -> Option<i32> {
         let output = self
             .state

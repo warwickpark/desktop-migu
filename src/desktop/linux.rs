@@ -15,7 +15,6 @@ use winit::{
 };
 
 pub mod shell;
-pub mod single;
 
 type Xid = c_ulong;
 type Atom = c_ulong;
@@ -529,12 +528,20 @@ pub(super) fn available() -> bool {
     x11_available()
 }
 
-/// Set for a process that replaced one whose monitor went away.
+/// A compositor-driven restart keeps the group for this session only.
 const RETURNING: &str = "MIGU_RETURNING";
+
+pub fn launch_count() -> usize {
+    std::env::var(RETURNING)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1)
+        .max(1)
+}
 
 /// Replace this process with a fresh one that waits for a monitor. Only
 /// returns when that fails.
-pub fn start_over() -> anyhow::Error {
+pub fn start_over(count: usize) -> anyhow::Error {
     use std::os::unix::process::CommandExt;
     let program = match std::env::current_exe() {
         Ok(program) => program,
@@ -542,7 +549,8 @@ pub fn start_over() -> anyhow::Error {
     };
     std::process::Command::new(program)
         .args(std::env::args_os().skip(1).filter(|a| a != "--tutorial"))
-        .env(RETURNING, "1")
+        .env_remove(crate::update::COUNT)
+        .env(RETURNING, count.to_string())
         .exec()
         .into()
 }
@@ -551,12 +559,14 @@ fn open_layer() -> anyhow::Result<wayland::Layer> {
     if std::env::var_os(RETURNING).is_none() {
         return wayland::Layer::new();
     }
-    // The remaining monitors settle first. With the lid closed there may be
-    // none for hours.
+    // Wait once for the remaining monitors to settle, not once per pet.
+    // With the lid closed there may be no monitors for hours.
+    static SETTLE: std::sync::Once = std::sync::Once::new();
+    let wait = || std::thread::sleep(std::time::Duration::from_secs(1));
+    SETTLE.call_once(wait);
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
         match wayland::Layer::new() {
-            Err(error) if error.is::<wayland::NoOutput>() => {}
+            Err(error) if error.is::<wayland::NoOutput>() => wait(),
             result => return result,
         }
     }
