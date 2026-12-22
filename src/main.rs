@@ -4,6 +4,7 @@ mod acting;
 mod audio;
 mod autostart;
 mod brain;
+mod company;
 mod contact;
 mod desktop;
 mod doodles;
@@ -11,11 +12,14 @@ mod effects;
 mod foley;
 mod gesture;
 mod guide;
+mod instance;
 mod ledges;
 mod lesson;
 mod pet;
 mod physics;
 mod render;
+#[cfg(target_os = "macos")]
+mod reopen;
 mod rig;
 mod settings;
 mod staging;
@@ -29,6 +33,7 @@ mod timing;
 mod touch;
 mod tray;
 mod tutorial;
+mod update;
 mod voice;
 
 use anyhow::{Context, Result};
@@ -41,6 +46,7 @@ use render::{Renderer, View};
 use rig::Rig;
 use settings::Settings;
 use std::{
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -57,7 +63,7 @@ use winit::{
 };
 
 #[cfg(target_os = "linux")]
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 /// The native surface behind a pane: an ordinary winit window or the Wayland
 /// layer-shell overlay that acts as the desktop window.
@@ -263,7 +269,10 @@ struct Stage {
     leaving: Option<Leaving>,
     renderer: Renderer,
     view: View,
-    rig: Rig,
+    // Each window needs its own drawing cache. The device and model are shared.
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    rig: Rc<Rig>,
     pet: Pet,
     touch: touch::TouchInput,
     // When the mouse was last heard of.
@@ -292,11 +301,15 @@ impl Stage {
         lesson: Option<Arc<Window>>,
         settings: Settings,
         language: Option<Language>,
+        others: &[Stage],
     ) -> Result<Self> {
         #[cfg(target_os = "linux")]
         let layer = desktop.as_ref().and_then(Desktop::layer);
         let transparent = desktop.is_some();
-        let instance = desktop::instance(transparent);
+        let instance = others.first().map_or_else(
+            || desktop::instance(transparent),
+            |first| first.instance.clone(),
+        );
         let home = if let Some(window) = window {
             PaneTarget::Window(window)
         } else {
@@ -317,14 +330,24 @@ impl Stage {
             home.set_cursor_hittest(false)?;
         }
         let surface = home.create_surface(&instance)?;
-        let adapter = render::adapter(&instance, Some(&surface)).await?;
-        #[cfg(target_os = "linux")]
-        let adapter = if transparent && !home.is_layer() {
-            desktop::x11_adapter(&instance, &surface, adapter)?
+        let (adapter, device, queue, rig) = if let Some(first) = others.first() {
+            (
+                first.adapter.clone(),
+                first.renderer.d.clone(),
+                first.renderer.q.clone(),
+                first.rig.clone(),
+            )
         } else {
-            adapter
+            let adapter = render::adapter(&instance, Some(&surface)).await?;
+            #[cfg(target_os = "linux")]
+            let adapter = if transparent && !home.is_layer() {
+                desktop::x11_adapter(&instance, &surface, adapter)?
+            } else {
+                adapter
+            };
+            let (device, queue) = adapter.request_device(&Default::default()).await?;
+            (adapter, device, queue, Rc::new(Rig::load()?))
         };
-        let (device, queue) = adapter.request_device(&Default::default()).await?;
         let mut pane = Pane::new(home, surface, &adapter, &device, transparent)?;
         let mut waiting = None;
         if let Some(window) = lesson {
@@ -338,7 +361,6 @@ impl Stage {
             );
             waiting = Some(std::mem::replace(&mut pane, front)).zip(desktop.take());
         }
-        let rig = Rig::load()?;
         let card = language.map(|_| Card::new(pane.size(), pane.dpi()));
         let zoom = if language.is_some() {
             1.
@@ -351,8 +373,12 @@ impl Stage {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64,
             limits,
         );
-        if desktop.is_some() {
-            pet.brain.x = pet.brain.edge() * 0.82;
+        if let Some(home) = &desktop {
+            let neighbors = others.iter().filter_map(|peer| {
+                home.same_screen(peer.desktop.as_ref()?)
+                    .then_some(peer.pet.brain.x)
+            });
+            pet.brain.x = company::arrival(pet.brain.edge(), neighbors);
             pet.pose(&rig);
         }
         let mut renderer = Renderer::new(device, queue, &rig, pane.config.format);
@@ -373,6 +399,8 @@ impl Stage {
             leaving: None,
             renderer,
             view,
+            instance,
+            adapter,
             rig,
             pet,
             touch: Default::default(),
@@ -430,29 +458,22 @@ impl Stage {
         self.seen = self.start.elapsed().as_secs_f32();
         self.pane.request_redraw();
     }
-    fn set_size(&mut self, percent: u16) {
-        if self.settings.size_percent == percent || !settings::SIZES.contains(&percent) {
-            return;
-        }
-        self.settings.size_percent = percent;
-        self.settings.save();
-        if self.tutorial.is_none() {
+    fn apply_settings(&mut self, settings: Settings) {
+        let old = std::mem::replace(&mut self.settings, settings);
+        if settings.size_percent != old.size_percent && self.tutorial.is_none() {
             self.reframe(1., None);
+        }
+        if settings.sound != old.sound {
+            self.sync_audio();
         }
     }
     fn fullscreen(&self) -> bool {
         self.desktop.as_ref().is_some_and(|d| d.fullscreen)
     }
-    fn toggle_sound(&mut self) {
-        self.settings.sound = !self.settings.sound;
-        self.settings.save();
-        self.sync_audio();
-    }
     // Swap the windows around her. Only the origin of her world changes, so
     // the hand keeps its grip while the tutorial disappears.
     fn graduate(&mut self) {
         self.settings.tutorial_done = true;
-        self.settings.save();
         let Some((home, mut desktop)) = self.waiting.take() else {
             // Without a desktop she stays in the window, and the words fade.
             if let Some(tutorial) = &mut self.tutorial {
@@ -1042,9 +1063,6 @@ impl Stage {
                 if event.state.is_pressed() && !event.repeat =>
             {
                 match event.logical_key {
-                    Key::Character(ref key) if key.eq_ignore_ascii_case("m") => {
-                        self.toggle_sound();
-                    }
                     Key::Named(NamedKey::Space)
                         if !self.pet.brain.act.direct() && self.pet.brain.tail_grip.is_none() =>
                     {
@@ -1062,13 +1080,10 @@ impl Stage {
     // The tutorial window still owns the pointer grab while the lifted hand
     // is held down, so its release and motion arrive there rather than on the
     // new desktop surface.
-    fn handle_leaving(&mut self, id: WindowId, event: WindowEvent) {
+    fn handle_leaving(&mut self, event: WindowEvent) {
         let Some(leaving) = &self.leaving else {
             return;
         };
-        if leaving.pane.window_id() != Some(id) {
-            return;
-        }
         match event {
             WindowEvent::MouseInput {
                 state: ElementState::Released,
@@ -1168,29 +1183,147 @@ fn stage(
     (view, limits)
 }
 struct App {
-    stage: Option<Stage>,
+    stages: Vec<Stage>,
+    // Also carry the group across a Wayland restart after losing an output.
+    launch_count: usize,
+    company: company::Company,
     tray: Option<Tray>,
+    updates: update::Updates,
     start_on_login: bool,
     settings: Settings,
     proxy: Proxy,
     error: Option<anyhow::Error>,
 }
 impl App {
-    fn sync_tray(&mut self) {
-        if let Some(stage) = &self.stage {
-            self.settings = stage.settings;
-        }
+    fn sync_tray(&self) {
         if let Some(tray) = &self.tray {
-            tray.set_state(self.settings, self.start_on_login);
+            tray.set_state(
+                self.settings,
+                self.start_on_login,
+                self.stages.len() > 1,
+                self.updates.status(),
+            );
         }
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.save();
+        for stage in &mut self.stages {
+            stage.apply_settings(self.settings);
+        }
+    }
+
+    fn add(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        let desktop = Desktop::new(el);
+        let first = self.stages.is_empty();
+        let tutorial = first && !self.settings.tutorial_done;
+        let attributes = Window::default_attributes().with_title(strings::PRODUCT);
+        #[cfg(target_os = "linux")]
+        let attributes = {
+            use winit::platform::x11::WindowAttributesExtX11;
+            // Wayland reads the same name as its application ID.
+            attributes.with_name(strings::APP_ID, "migu")
+        };
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            use winit::window::Icon;
+            attributes
+                .with_window_icon(Icon::from_resource(1, Some((32, 32).into())).ok())
+                .with_taskbar_icon(Icon::from_resource(1, Some((64, 64).into())).ok())
+        };
+        let (window, lesson) = if let Some(d) = &desktop {
+            let home = if d.uses_window() {
+                let home = d.attributes(attributes.clone()).with_visible(!tutorial);
+                let home = el.create_window(home)?;
+                #[cfg(windows)]
+                desktop::brand(&home);
+                Some(home)
+            } else {
+                None
+            };
+            let lesson = d.lesson(attributes, guide::SIZE);
+            let lesson = tutorial.then(|| el.create_window(lesson)).transpose()?;
+            (home, lesson)
+        } else {
+            let attributes = attributes
+                .with_inner_size(LogicalSize::new(1024., 704.))
+                .with_min_inner_size(LogicalSize::new(512., 400.));
+            (Some(el.create_window(attributes)?), None)
+        };
+        // Use the same portrait for a running Dock tile and the bundle,
+        // even for cargo run or when the Dock cached an earlier build.
+        // The icon export test must also work before the first PNG exists.
+        #[cfg(all(target_os = "macos", not(test)))]
+        if first {
+            use objc2::ClassType;
+            use objc2_app_kit::{NSApplication, NSImage};
+            use objc2_foundation::{MainThreadMarker, NSData};
+
+            let data = NSData::with_bytes(include_bytes!("../assets/icons/icon.png"));
+            if let Some(mtm) = MainThreadMarker::new()
+                && let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data)
+            {
+                let app = NSApplication::sharedApplication(mtm);
+                // SAFETY: winit has initialized AppKit on this main thread.
+                // The application retains the decoded image.
+                unsafe { app.setApplicationIconImage(Some(&icon)) };
+            }
+        }
+        let stage = pollster::block_on(Stage::new(
+            window.map(Arc::new),
+            desktop,
+            lesson.map(Arc::new),
+            self.settings,
+            tutorial.then(Language::system),
+            &self.stages,
+        ))?;
+        self.stages.push(stage);
+        self.company.changed(self.stages.len(), Instant::now());
+        Ok(())
+    }
+
+    fn remove(&mut self, index: usize) {
+        let closed_lesson = self.stages[index].waiting.is_some();
+        self.stages.remove(index);
+        if closed_lesson && let Some(desktop) = self.stages.iter().find_map(|s| s.desktop.as_ref())
+        {
+            desktop.become_pet();
+        }
+        self.company.changed(self.stages.len(), Instant::now());
     }
 }
 impl ApplicationHandler<Command> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, command: Command) {
-        let Some(stage) = &mut self.stage else { return };
+        if el.exiting() {
+            return;
+        }
         match command {
-            Command::ToggleSound => stage.toggle_sound(),
-            Command::SetSize(percent) => stage.set_size(percent),
+            Command::Add if self.stages.is_empty() => {
+                // winit may deliver queued launches before the first resume.
+                self.launch_count += 1;
+                return;
+            }
+            Command::Add => {
+                if let Err(e) = self.add(el) {
+                    eprintln!("Could not add Migu: {e:#}");
+                }
+            }
+            Command::Remove => {
+                if self.stages.len() > 1 {
+                    self.remove(self.stages.len() - 1);
+                }
+            }
+            Command::ToggleSound => {
+                self.settings.sound = !self.settings.sound;
+                self.save_settings();
+            }
+            Command::SetSize(percent) => {
+                if settings::SIZES.contains(&percent) && percent != self.settings.size_percent {
+                    self.settings.size_percent = percent;
+                    self.save_settings();
+                }
+            }
             Command::ToggleStartup => {
                 if let Err(e) = autostart::set_enabled(!self.start_on_login) {
                     eprintln!("Could not update startup setting: {e:#}");
@@ -1200,147 +1333,114 @@ impl ApplicationHandler<Command> for App {
                     Err(e) => eprintln!("Could not read startup setting: {e:#}"),
                 }
             }
+            Command::Update => self.updates.click(&self.proxy),
+            Command::UpdateReady => {
+                if self.updates.finish(self.stages.len()) {
+                    return el.exit();
+                }
+            }
             Command::Quit => return el.exit(),
         }
         // Native checkboxes can uncheck themselves when clicked again.
         self.sync_tray();
     }
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.stage.is_some() {
+        if !self.stages.is_empty() {
             return;
         }
-        let result = (|| {
-            let desktop = Desktop::new(el);
-            let language = Language::system();
-            let tutorial = !self.settings.tutorial_done;
-            let attributes = Window::default_attributes().with_title(strings::PRODUCT);
-            #[cfg(target_os = "linux")]
-            let attributes = {
-                use winit::platform::x11::WindowAttributesExtX11;
-                // Wayland reads the same name as its application ID.
-                attributes.with_name(strings::APP_ID, "migu")
-            };
-            #[cfg(windows)]
-            let attributes = {
-                use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-                use winit::window::Icon;
-                attributes
-                    .with_window_icon(Icon::from_resource(1, Some((32, 32).into())).ok())
-                    .with_taskbar_icon(Icon::from_resource(1, Some((64, 64).into())).ok())
-            };
-            let (window, lesson) = if let Some(d) = &desktop {
-                let home = if d.uses_window() {
-                    let home = d.attributes(attributes.clone()).with_visible(!tutorial);
-                    let home = el.create_window(home)?;
-                    #[cfg(windows)]
-                    desktop::brand(&home);
-                    Some(home)
-                } else {
-                    None
-                };
-                let lesson = d.lesson(attributes, guide::SIZE);
-                let lesson = tutorial.then(|| el.create_window(lesson)).transpose()?;
-                (home, lesson)
-            } else {
-                let attributes = attributes
-                    .with_inner_size(LogicalSize::new(1024., 704.))
-                    .with_min_inner_size(LogicalSize::new(512., 400.));
-                (Some(el.create_window(attributes)?), None)
-            };
-            // Use the same portrait for a running Dock tile and the bundle,
-            // even for cargo run or when the Dock cached an earlier build.
-            // The icon export test must also work before the first PNG exists.
-            #[cfg(all(target_os = "macos", not(test)))]
-            {
-                use objc2::ClassType;
-                use objc2_app_kit::{NSApplication, NSImage};
-                use objc2_foundation::{MainThreadMarker, NSData};
-
-                let data = NSData::with_bytes(include_bytes!("../assets/icons/icon.png"));
-                if let Some(mtm) = MainThreadMarker::new()
-                    && let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data)
-                {
-                    let app = NSApplication::sharedApplication(mtm);
-                    // SAFETY: winit has initialized AppKit on this main thread.
-                    // The application retains the decoded image.
-                    unsafe { app.setApplicationIconImage(Some(&icon)) };
+        for _ in 0..self.launch_count {
+            if let Err(e) = self.add(el) {
+                if self.stages.is_empty() {
+                    self.error = Some(e);
+                    el.exit();
+                    return;
                 }
+                eprintln!("Could not add Migu: {e:#}");
+                break;
             }
-            let stage = pollster::block_on(Stage::new(
-                window.map(Arc::new),
-                desktop,
-                lesson.map(Arc::new),
-                self.settings,
-                tutorial.then_some(language),
-            ))?;
-            // She can still play without a tray, such as on a bare X11 session.
-            match Tray::new(
-                language,
-                self.settings,
-                self.start_on_login,
-                self.proxy.clone(),
-            ) {
-                Ok(tray) => self.tray = Some(tray),
-                Err(e) => eprintln!("No tray icon: {e}"),
+        }
+        // She can still play without a tray, such as on a bare X11 session.
+        match Tray::new(
+            Language::system(),
+            self.settings,
+            self.start_on_login,
+            self.proxy.clone(),
+        ) {
+            Ok(tray) => {
+                self.tray = Some(tray);
+                // The original's releases know nothing of the Shell extension.
+                #[cfg(target_os = "linux")]
+                let offered = desktop::shell::get().is_none();
+                #[cfg(not(target_os = "linux"))]
+                let offered = true;
+                if offered {
+                    self.updates.check(&self.proxy);
+                }
+                self.sync_tray();
             }
-            anyhow::Ok(stage)
-        })();
-        match result {
-            Ok(stage) => self.stage = Some(stage),
-            Err(e) => {
-                self.error = Some(e);
-                el.exit();
-            }
+            Err(e) => eprintln!("No tray icon: {e}"),
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        // A desktop window still waiting, or a tutorial already over.
-        let current = self
-            .stage
-            .as_ref()
-            .is_some_and(|s| s.pane.window_id() == Some(id));
-        if !current {
-            if let Some(s) = &mut self.stage {
-                s.handle_leaving(id, event);
+        let Some(index) = self
+            .stages
+            .iter()
+            .position(|s| s.pane.window_id() == Some(id))
+        else {
+            // A desktop window still waiting, or a tutorial already over.
+            if let Some(s) = self.stages.iter_mut().find(|s| {
+                s.leaving
+                    .as_ref()
+                    .is_some_and(|l| l.pane.window_id() == Some(id))
+            }) {
+                s.handle_leaving(event);
             }
             return;
-        }
+        };
         if matches!(event, WindowEvent::CloseRequested | WindowEvent::Destroyed) {
-            el.exit();
+            if self.stages.len() == 1 {
+                el.exit();
+            } else {
+                self.remove(index);
+                self.sync_tray();
+            }
             return;
         }
         // Windowed sessions may have no system tray.
         if let WindowEvent::KeyboardInput { event, .. } = &event
             && event.state.is_pressed()
             && !event.repeat
-            && (event.physical_key == KeyCode::KeyS
-                || matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("s")))
         {
-            self.user_event(el, Command::SetSize(self.settings.next_size()));
-            return;
+            if event.physical_key == KeyCode::KeyS
+                || matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("s"))
+            {
+                return self.user_event(el, Command::SetSize(self.settings.next_size()));
+            }
+            if matches!(&event.logical_key, Key::Character(key) if key.eq_ignore_ascii_case("m")) {
+                return self.user_event(el, Command::ToggleSound);
+            }
         }
-        if let Some(s) = &mut self.stage {
-            let result = s.handle(event);
-            if let Err(e) = result {
-                self.error = Some(e);
-                el.exit();
-            }
-            if self.settings != s.settings {
-                self.sync_tray();
-            }
+        if let Err(e) = self.stages[index].handle(event) {
+            self.error = Some(e);
+            el.exit();
         }
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.stage = None;
+        self.launch_count = self.stages.len();
+        self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if el.exiting() {
             return;
         }
         let now = Instant::now();
-        let mut wake = None;
-        if let Some(s) = &mut self.stage {
+        if self.updates.due(now) {
+            self.updates.check(&self.proxy);
+            self.sync_tray();
+        }
+        let mut wake = self.updates.next_check();
+        for s in &mut self.stages {
             if now >= s.next {
                 let result = if s.hidden {
                     // An unplugged display may leave its overlay occluded.
@@ -1356,25 +1456,32 @@ impl ApplicationHandler<Command> for App {
                 }
             }
             if !s.hidden || s.desktop.is_some() {
-                wake = Some(s.next);
+                wake = Some(wake.map_or(s.next, |at| at.min(s.next)));
             }
         }
+        if !self.settings.tutorial_done && self.stages.iter().any(|s| s.settings.tutorial_done) {
+            self.settings.tutorial_done = true;
+            self.save_settings();
+        }
+        self.company.update(&mut self.stages, now);
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 fn main() -> Result<()> {
+    if std::env::args_os().any(|s| s == "--version") {
+        println!("{} v{}", strings::PRODUCT, update::VERSION);
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().any(|s| s == "--check-input") {
         println!("{}", desktop::wayland::input::diagnose());
         return Ok(());
     }
-    #[cfg(windows)]
-    desktop::identify();
-    #[cfg(target_os = "linux")]
-    let Some(_instance) = desktop::single::claim() else {
-        eprintln!("{} is already running", strings::PRODUCT);
+    let Some(mut instance) = instance::acquire()? else {
         return Ok(());
     };
+    #[cfg(windows)]
+    desktop::identify();
     let mut settings = Settings::load();
     if std::env::args_os().any(|s| s == "--tutorial") {
         settings.tutorial_done = false;
@@ -1401,9 +1508,15 @@ fn main() -> Result<()> {
         builder.with_x11();
     }
     let event_loop = builder.build()?;
+    #[cfg(target_os = "macos")]
+    reopen::install(event_loop.create_proxy());
+    instance.listen(event_loop.create_proxy());
     let mut app = App {
-        stage: None,
+        stages: Vec::new(),
+        launch_count: update::launch_count(),
+        company: company::Company::default(),
         tray: None,
+        updates: update::Updates::default(),
         start_on_login: autostart::enabled().unwrap_or_else(|e| {
             eprintln!("Could not read startup setting: {e:#}");
             false
@@ -1414,11 +1527,19 @@ fn main() -> Result<()> {
     };
     event_loop.run_app(&mut app)?;
     let error = app.error.take();
+    let count = app.launch_count;
+    let restart = app.updates.restart.take();
     // Leave the desktop tidy before anything else happens.
     drop(app);
+    drop(instance);
+    // A replacement launched before the instance lock is released would
+    // just ask this process for one more pet.
+    if let Some(restart) = restart {
+        return restart.launch(count);
+    }
     match error {
         #[cfg(target_os = "linux")]
-        Some(error) if error.is::<desktop::Lost>() => Err(desktop::start_over()),
+        Some(error) if error.is::<desktop::Lost>() => Err(desktop::start_over(count)),
         Some(error) => Err(error),
         None => Ok(()),
     }

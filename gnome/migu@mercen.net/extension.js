@@ -57,6 +57,7 @@ const SETUP = {
 
 export default class MiguExtension extends Extension {
     enable() {
+        this._pets = new Set();
         this._service = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._service.export(Gio.DBus.session, PATH);
         this._name = Gio.DBus.session.own_name(
@@ -95,8 +96,8 @@ export default class MiguExtension extends Extension {
         this._hideMenu();
         global.display.disconnect(this._created);
         this._created = null;
-        this._pet = null;
-        this._over = false;
+        this._pets = null;
+        this._over = null;
         Gio.DBus.session.unown_name(this._name);
         this._name = null;
         this._service.unexport();
@@ -109,8 +110,10 @@ export default class MiguExtension extends Extension {
         const app = apps.lookup_app(`${APP_ID}.desktop`);
         if (app) {
             try {
-                app.get_app_info().launch([],
-                    global.create_app_launch_context(0, -1));
+                // Opening the app again would add one more of her.
+                const context = global.create_app_launch_context(0, -1);
+                context.setenv('MIGU_CALLED', '1');
+                app.get_app_info().launch([], context);
             } catch (e) {
                 console.error(`Desktop Migu did not start: ${e.message}`);
             }
@@ -172,7 +175,8 @@ export default class MiguExtension extends Extension {
         if (this._own(window) &&
             window.get_window_type() === Meta.WindowType.UTILITY) {
             window.stick();
-            this._pet = window;
+            this._pets.add(window);
+            window.connect('unmanaged', () => this._pets?.delete(window));
         }
     }
 
@@ -180,12 +184,17 @@ export default class MiguExtension extends Extension {
     // Shell does not notice that by itself and would still send the first click
     // to whatever was there before. A new layout makes it look again.
     _aim(x, y) {
-        const actor = this._pet?.get_compositor_private();
-        const hit = actor &&
-            global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
-        const over = !!hit && actor.contains(hit);
+        if (!this._pets.size)
+            return;
+        const hit = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        let over = null;
+        for (const pet of this._pets) {
+            const actor = pet.get_compositor_private();
+            if (hit && actor?.contains(hit))
+                over = pet;
+        }
         if (over !== this._over)
-            actor?.queue_relayout();
+            (over ?? this._over)?.get_compositor_private()?.queue_relayout();
         this._over = over;
     }
 
@@ -219,9 +228,12 @@ export default class MiguExtension extends Extension {
     // the whole menu again when a choice changes.
     ShowMenuAsync([entries], invocation) {
         const app = invocation.get_sender();
-        if (this._app !== app) {
+        // Sending one home is only there while there are several.
+        const layout = entries.map(([id]) => id).join();
+        if (this._app !== app || this._layout !== layout) {
             this._hideMenu();
             this._app = app;
+            this._layout = layout;
             this._addMenu(entries);
             this._watch = Gio.DBus.session.watch_name(app,
                 Gio.BusNameWatcherFlags.NONE, null, () => this._hideMenu());

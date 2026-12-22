@@ -3,13 +3,19 @@
 use crate::{
     settings::{SIZES, Settings},
     strings::{Language, PRODUCT},
+    update::{self, Status},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Add,
+    Remove,
     ToggleSound,
     SetSize(u16),
     ToggleStartup,
+    Update,
+    /// Lets a background update task refresh the native menu on the UI loop.
+    UpdateReady,
     Quit,
 }
 
@@ -22,11 +28,38 @@ fn size_options(language: Language, current: u16) -> impl Iterator<Item = (u16, 
         .map(move |(percent, name)| (percent, format!("{name} ({percent}%)"), percent == current))
 }
 
-pub fn open_website() {
+fn version_text(version: [u32; 3]) -> String {
+    format!("{}.{}.{}", version[0], version[1], version[2])
+}
+
+fn update_item(language: Language, status: Status) -> (String, bool) {
+    let text = language.strings();
+    match status {
+        Status::Checking => (text.update_checking.into(), false),
+        Status::Current => (text.update_current.into(), true),
+        Status::Available(version) => (
+            text.update_available
+                .replace("{version}", &version_text(version)),
+            true,
+        ),
+        Status::Installing => (text.update_installing.into(), false),
+        Status::CheckFailed => (text.update_failed.into(), true),
+        Status::InstallFailed => (text.update_install_failed.into(), true),
+        Status::Manual(version) => (
+            text.update_manual
+                .replace("{version}", &version_text(version)),
+            true,
+        ),
+    }
+}
+
+pub const WEBSITE: &str = "https://migu.mercen.net";
+
+pub(crate) fn open_url(url: &'static str) {
     use std::process::Command;
 
     // Some desktop launchers wait for the browser to close.
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         let mut opener = Command::new("/usr/bin/open");
         #[cfg(windows)]
@@ -41,7 +74,7 @@ pub fn open_website() {
         #[cfg(not(any(target_os = "macos", windows)))]
         let mut opener = Command::new("xdg-open");
 
-        match opener.arg("https://migu.mercen.net").status() {
+        match opener.arg(url).status() {
             Ok(status) if status.success() => {}
             Ok(status) => eprintln!("Could not open {PRODUCT} website: {status}"),
             Err(err) => eprintln!("Could not open {PRODUCT} website: {err}"),
@@ -106,6 +139,10 @@ mod native {
 
     pub struct Tray {
         _icon: TrayIcon,
+        language: Language,
+        menu: Menu,
+        remove: MenuItem,
+        update: MenuItem,
         sound: CheckMenuItem,
         sizes: Vec<(u16, CheckMenuItem)>,
         startup: CheckMenuItem,
@@ -130,10 +167,17 @@ mod native {
             }
             let preferences = Submenu::new(text.settings, true);
             preferences.append_items(&[&size, &sound, &startup])?;
+            let remove = MenuItem::new(text.remove, true, None);
+            let version = MenuItem::new(format!("{PRODUCT} v{}", update::VERSION), false, None);
+            let (update_text, update_enabled) = update_item(language, Status::Checking);
+            let update = MenuItem::new(update_text, update_enabled, None);
             let website = MenuItem::new(text.website, true, None);
             let quit = MenuItem::new(text.quit, true, None);
             let menu = Menu::new();
             menu.append_items(&[
+                &version,
+                &update,
+                &PredefinedMenuItem::separator(),
                 &preferences,
                 &website,
                 &PredefinedMenuItem::separator(),
@@ -143,18 +187,24 @@ mod native {
                 .iter()
                 .map(|(percent, item)| (item.id().clone(), *percent))
                 .collect();
+            let remove_id = remove.id().clone();
+            let update_id = update.id().clone();
             let login = startup.id().clone();
             let website = website.id().clone();
             let (toggle, quit) = (sound.id().clone(), quit.id().clone());
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-                let command = if event.id == toggle {
+                let command = if event.id == remove_id {
+                    Command::Remove
+                } else if event.id == update_id {
+                    Command::Update
+                } else if event.id == toggle {
                     Command::ToggleSound
                 } else if event.id == login {
                     Command::ToggleStartup
                 } else if let Some((_, percent)) = size_ids.iter().find(|(id, _)| id == &event.id) {
                     Command::SetSize(*percent)
                 } else if event.id == website {
-                    return open_website();
+                    return open_url(WEBSITE);
                 } else if event.id == quit {
                     Command::Quit
                 } else {
@@ -163,7 +213,7 @@ mod native {
                 let _ = proxy.send_event(command);
             })));
             let builder = TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
+                .with_menu(Box::new(menu.clone()))
                 .with_tooltip(PRODUCT);
             #[cfg(target_os = "macos")]
             let builder = {
@@ -176,13 +226,39 @@ mod native {
             let icon = builder.build()?;
             Ok(Self {
                 _icon: icon,
+                language,
+                menu,
+                remove,
+                update,
                 sound,
                 sizes,
                 startup,
             })
         }
 
-        pub fn set_state(&self, settings: Settings, start_on_login: bool) {
+        pub fn set_state(
+            &self,
+            settings: Settings,
+            start_on_login: bool,
+            multiple: bool,
+            status: Status,
+        ) {
+            let items = self.menu.items();
+            let visible = items.iter().any(|item| item.id() == self.remove.id());
+            if multiple != visible {
+                let result = if multiple {
+                    // Keep Quit last, next to the command that sends just one home.
+                    self.menu.insert(&self.remove, items.len() - 1)
+                } else {
+                    self.menu.remove(&self.remove)
+                };
+                if let Err(error) = result {
+                    eprintln!("Could not update the tray menu: {error}");
+                }
+            }
+            let (text, enabled) = update_item(self.language, status);
+            self.update.set_text(text);
+            self.update.set_enabled(enabled);
             self.sound.set_checked(settings.sound);
             self.startup.set_checked(start_on_login);
             for (percent, item) in &self.sizes {
@@ -209,6 +285,8 @@ mod native {
         language: Language,
         settings: Settings,
         start_on_login: bool,
+        multiple: bool,
+        status: Status,
         icon: Vec<Icon>,
         proxy: Mutex<Proxy>,
     }
@@ -235,6 +313,7 @@ mod native {
         }
         fn menu(&self) -> Vec<MenuItem<Self>> {
             let text = self.language.strings();
+            let (update_text, update_enabled) = update_item(self.language, self.status);
             let sizes = size_options(self.language, self.settings.size_percent)
                 .map(|(percent, label, checked)| {
                     CheckmarkItem {
@@ -248,7 +327,22 @@ mod native {
                     .into()
                 })
                 .collect();
-            vec![
+            let mut menu = vec![
+                StandardItem {
+                    label: format!("{PRODUCT} v{}", update::VERSION),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: update_text,
+                    visible: shell::get().is_none(),
+                    enabled: update_enabled,
+                    activate: Box::new(|item: &mut Self| item.send(Command::Update)),
+                    ..Default::default()
+                }
+                .into(),
+                MenuItem::Separator,
                 SubMenu {
                     label: text.settings.into(),
                     submenu: vec![
@@ -280,18 +374,42 @@ mod native {
                 .into(),
                 StandardItem {
                     label: text.website.into(),
-                    activate: Box::new(|_| open_website()),
+                    activate: Box::new(|_| open_url(WEBSITE)),
                     ..Default::default()
                 }
                 .into(),
                 MenuItem::Separator,
+            ];
+            // The same choice as in the panel menu of the extension.
+            if shell::get().is_some() {
+                menu.push(
+                    StandardItem {
+                        label: text.add.into(),
+                        activate: Box::new(|item: &mut Self| item.send(Command::Add)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            if self.multiple {
+                menu.push(
+                    StandardItem {
+                        label: text.remove.into(),
+                        activate: Box::new(|item: &mut Self| item.send(Command::Remove)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            menu.push(
                 StandardItem {
                     label: text.quit.into(),
                     activate: Box::new(|item: &mut Self| item.send(Command::Quit)),
                     ..Default::default()
                 }
                 .into(),
-            ]
+            );
+            menu
         }
     }
 
@@ -301,7 +419,7 @@ mod native {
         Panel(&'static std::sync::Arc<shell::Shell>, Language),
     }
 
-    fn panel(language: Language, settings: Settings) -> Vec<shell::Entry> {
+    fn panel(language: Language, settings: Settings, multiple: bool) -> Vec<shell::Entry> {
         let text = language.strings();
         let item = |id: &str, label: &str, state| (id.into(), label.into(), String::new(), state);
         let mut menu: Vec<_> = size_options(language, settings.size_percent)
@@ -314,8 +432,12 @@ mod native {
             item("sound", text.sound, i32::from(settings.sound)),
             item("website", text.website, -1),
             item("", "", -1),
-            item("quit", text.quit, -1),
+            item("add", text.add, -1),
         ]);
+        if multiple {
+            menu.push(item("remove", text.remove, -1));
+        }
+        menu.push(item("quit", text.quit, -1));
         menu
     }
 
@@ -347,6 +469,8 @@ mod native {
                 settings,
                 start_on_login,
                 icon,
+                multiple: false,
+                status: Status::Checking,
                 proxy: Mutex::new(proxy),
             };
             let shell = shell::get();
@@ -356,22 +480,32 @@ mod native {
             match (item.spawn(), shell) {
                 (Ok(item), _) => Ok(Self::Item(item)),
                 (Err(_), Some(shell)) => {
-                    shell.show_menu(panel(language, settings));
+                    shell.show_menu(panel(language, settings, false));
                     Ok(Self::Panel(shell, language))
                 }
                 (Err(e), None) => Err(e.into()),
             }
         }
 
-        pub fn set_state(&self, settings: Settings, start_on_login: bool) {
+        pub fn set_state(
+            &self,
+            settings: Settings,
+            start_on_login: bool,
+            multiple: bool,
+            status: Status,
+        ) {
             match self {
                 Self::Item(item) => {
                     item.update(|item| {
+                        item.multiple = multiple;
                         item.settings = settings;
                         item.start_on_login = start_on_login;
+                        item.status = status;
                     });
                 }
-                Self::Panel(shell, language) => shell.show_menu(panel(*language, settings)),
+                Self::Panel(shell, language) => {
+                    shell.show_menu(panel(*language, settings, multiple));
+                }
             }
         }
     }
@@ -386,7 +520,7 @@ mod native {
             let _ = (PRODUCT, portrait);
             anyhow::bail!("No tray on this platform")
         }
-        pub fn set_state(&self, _: Settings, _: bool) {}
+        pub fn set_state(&self, _: Settings, _: bool, _: bool, _: Status) {}
     }
 }
 
@@ -410,6 +544,26 @@ mod tests {
                     assert_eq!(checked, percent == current);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn update_rows_explain_the_state_and_only_enable_actions() {
+        let newest = [2, 4, 6];
+        for language in Language::ALL {
+            let checking = update_item(language, Status::Checking);
+            let current = update_item(language, Status::Current);
+            let available = update_item(language, Status::Available(newest));
+            let installing = update_item(language, Status::Installing);
+            let check_failed = update_item(language, Status::CheckFailed);
+            let install_failed = update_item(language, Status::InstallFailed);
+            let manual = update_item(language, Status::Manual(newest));
+
+            assert!(!checking.1 && !installing.1);
+            assert!(current.1 && available.1 && check_failed.1 && install_failed.1 && manual.1);
+            assert_ne!(checking.0, current.0);
+            assert!(available.0.contains("2.4.6") && manual.0.contains("2.4.6"));
+            assert_ne!(check_failed.0, install_failed.0);
         }
     }
 

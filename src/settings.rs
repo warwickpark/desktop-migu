@@ -24,7 +24,7 @@ impl Default for Settings {
     }
 }
 
-fn path() -> Option<PathBuf> {
+pub(crate) fn directory() -> Option<PathBuf> {
     let var = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -37,7 +37,11 @@ fn path() -> Option<PathBuf> {
     } else {
         var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))?
     };
-    Some(folder.join(APP_ID).join("settings.json"))
+    Some(folder.join(APP_ID))
+}
+
+fn path() -> Option<PathBuf> {
+    Some(directory()?.join("settings.json"))
 }
 
 impl Settings {

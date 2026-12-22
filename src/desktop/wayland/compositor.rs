@@ -12,6 +12,7 @@ use std::{
     os::unix::net::UnixStream,
     path::PathBuf,
     process,
+    rc::Rc,
     time::Duration,
 };
 
@@ -90,7 +91,7 @@ pub enum Compositor {
         windows: Sampler<Snapshot>,
         cursor: Option<Sampler<Vec2>>,
     },
-    Kwin(Kwin),
+    Kwin(Rc<Kwin>),
     Other,
 }
 
@@ -121,7 +122,7 @@ impl Compositor {
                 };
             }
         }
-        if let Some(kwin) = Kwin::connect() {
+        if let Some(kwin) = Kwin::shared() {
             return Self::Kwin(kwin);
         }
         Self::Other
