@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Migu
+Comment=A 3D pet that swings from your cursor and sits on your windows
+Comment[ko]=커서에 매달려 그네를 타고 창 위에 앉는 3D 데스크톱 펫 밐빵이
+Comment[ja]=カーソルにぶら下がり、ウィンドウに座る3Dデスクトップペット、ふわ
+Comment[zh]=挂在鼠标上荡秋千、坐在窗口上的 3D 桌面宠物 Fufu
+Exec=migu
+Icon=net.mercen.migu
+Terminal=false
+Categories=Game;Amusement;
+Keywords=pet;migu;miku;밐빵이;미쿠;ふわ;ミク;Fufu;
+StartupWMClass=net.mercen.migu
+StartupNotify=false
+Actions=tutorial;
+
+[Desktop Action tutorial]
+Name=Tutorial
+Name[ko]=튜토리얼
+Name[ja]=チュートリアル
+Name[zh]=教程
+Exec=migu --tutorial

@@ -210,7 +210,7 @@ mod native {
     pub enum Tray {
         Item(Handle<Item>),
         /// GNOME shows no tray icons by itself, so the extension has a menu.
-        Panel(&'static shell::Shell),
+        Panel(&'static std::sync::Arc<shell::Shell>),
     }
 
     impl Tray {
@@ -230,17 +230,20 @@ mod native {
                     })
                 })
                 .collect::<Result<_>>()?;
-            let fallback = proxy.clone();
+            let commands = proxy.clone();
             let item = Item {
                 language,
                 sound,
                 icon,
                 proxy: Mutex::new(proxy),
             };
-            match (item.spawn(), shell::get()) {
+            let shell = shell::get();
+            if let Some(shell) = shell {
+                shell.listen(commands)?;
+            }
+            match (item.spawn(), shell) {
                 (Ok(item), _) => Ok(Self::Item(item)),
                 (Err(_), Some(shell)) => {
-                    shell.listen(fallback)?;
                     shell.show_menu(language.strings(), sound);
                     Ok(Self::Panel(shell))
                 }

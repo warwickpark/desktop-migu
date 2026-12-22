@@ -7,6 +7,7 @@ target="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$uuid"
 mkdir -p "$target"
 install -m 644 "gnome/$uuid/metadata.json" "gnome/$uuid/extension.js" "$target/"
 install -m 644 assets/icons/icon.png "$target/icon.png"
+sh tools/gnome-setup.sh > "$target/install.sh"
 
 # A running Shell does not know a new extension yet, so gnome-extensions
 # cannot enable it. Add it to the list that the next session reads.

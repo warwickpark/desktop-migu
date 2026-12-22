@@ -15,6 +15,7 @@ use winit::{
 };
 
 pub mod shell;
+pub mod single;
 
 type Xid = c_ulong;
 type Atom = c_ulong;

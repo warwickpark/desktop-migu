@@ -4,10 +4,12 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -39,6 +41,23 @@ const INTERFACE = `
   </interface>
 </node>`;
 
+// The Shell loads this extension from a package that holds no program. The
+// script beside this file builds and installs it.
+const SETUP = {
+    ko: ['밐빵이 앱을 설치해 주세요',
+        '확장은 준비됐어요. 설치 스크립트를 실행하면 밐빵이가 나타나요.',
+        '터미널에서 설치', '명령 복사'],
+    en: ['Install the Desktop Migu app',
+        'The extension is ready. Run the install script and Migu will appear.',
+        'Install in Terminal', 'Copy Command'],
+    ja: ['ふわのアプリをインストールしてください',
+        '拡張機能の準備ができました。スクリプトを実行すると、ふわが現れます。',
+        '端末でインストール', 'コマンドをコピー'],
+    zh: ['请安装 Fufu 应用',
+        '扩展已就绪。运行安装脚本后，Fufu 就会出现。',
+        '在终端中安装', '复制命令'],
+};
+
 export default class MiguExtension extends Extension {
     enable() {
         this._service = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
@@ -49,11 +68,33 @@ export default class MiguExtension extends Extension {
             (_display, window) => this._adopt(window));
         for (const actor of global.get_window_actors())
             this._adopt(actor.meta_window);
+
+        // Unlocking the screen is no reason to call her back.
+        const returning = this._locked;
+        this._locked = false;
+        if (returning)
+            return;
+        // Tray icons and Xwayland are only there once the Shell has started.
+        if (Main.layoutManager._startingUp) {
+            this._started = Main.layoutManager.connect('startup-complete', () => {
+                this._stopWaiting();
+                this._launch();
+            });
+        } else {
+            this._launch();
+        }
     }
 
     // Extensions are also disabled while the screen is locked. The app keeps
-    // calling and shows its menu again afterwards.
+    // calling and shows its menu again afterwards. Otherwise it leaves too.
     disable() {
+        this._locked = Main.sessionMode.isLocked;
+        if (!this._locked) {
+            Gio.DBus.session.emit_signal(null, PATH, BUS_NAME, 'Chosen',
+                new GLib.Variant('(s)', ['leave']));
+        }
+        this._stopWaiting();
+        this._notice?.destroy();
         this._hideMenu();
         global.display.disconnect(this._created);
         this._created = null;
@@ -63,6 +104,65 @@ export default class MiguExtension extends Extension {
         this._name = null;
         this._service.unexport();
         this._service = null;
+    }
+
+    // If she is already here, the app notices and does nothing.
+    _launch() {
+        const apps = Shell.AppSystem.get_default();
+        const app = apps.lookup_app(`${APP_ID}.desktop`);
+        if (app) {
+            try {
+                app.get_app_info().launch([],
+                    global.create_app_launch_context(0, -1));
+            } catch (e) {
+                console.error(`Desktop Migu did not start: ${e.message}`);
+            }
+            return;
+        }
+        this._installed = apps.connect('installed-changed', () => {
+            if (!apps.lookup_app(`${APP_ID}.desktop`))
+                return;
+            this._stopWaiting();
+            this._notice?.destroy();
+            this._launch();
+        });
+        this._askToInstall();
+    }
+
+    _stopWaiting() {
+        if (this._started)
+            Main.layoutManager.disconnect(this._started);
+        if (this._installed)
+            Shell.AppSystem.get_default().disconnect(this._installed);
+        this._started = this._installed = null;
+    }
+
+    _askToInstall() {
+        const language = GLib.get_language_names()[0].slice(0, 2);
+        const [title, body, install, copy] = SETUP[language] ?? SETUP.en;
+        const command = `sh ${GLib.shell_quote(`${this.path}/install.sh`)}`;
+        const gicon = Gio.icon_new_for_string(`${this.path}/icon.png`);
+        const source = new MessageTray.Source({title: this.metadata.name, icon: gicon});
+        Main.messageTray.add(source);
+        // It stays on screen until it is answered or closed.
+        this._notice = new MessageTray.Notification({
+            source, title, body, gicon,
+            urgency: MessageTray.Urgency.CRITICAL,
+        });
+        this._notice.connect('destroy', () => (this._notice = null));
+        this._notice.addAction(install, () => {
+            try {
+                Gio.AppInfo.create_from_commandline(command, this.metadata.name,
+                    Gio.AppInfoCreateFlags.NEEDS_TERMINAL)
+                    .launch([], global.create_app_launch_context(0, -1));
+            } catch (e) {
+                // No terminal that GLib knows. The command works in any other.
+                Main.notifyError(this.metadata.name, command);
+            }
+        });
+        this._notice.addAction(copy, () => St.Clipboard.get_default()
+            .set_text(St.ClipboardType.CLIPBOARD, command));
+        source.addNotification(this._notice);
     }
 
     _own(window) {

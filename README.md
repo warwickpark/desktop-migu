@@ -2,33 +2,53 @@
 
 [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu)를 포크해 GNOME Wayland의 바탕화면에서도 밐빵이가 돌아다니게 한 버전입니다. 캐릭터와 앱은 모두 원작자의 작업이며, 원본 README는 [아래](#desktop-migu)에 있습니다.
 
+| 창 위에 앉기 | 커서에 매달려 그네 타기 |
+| :---: | :---: |
+| <img src="docs/images/sit.webp" alt="GNOME 텍스트 편집기 창 위에 앉아 있는 밐빵이" width="400"> | <img src="docs/images/swing.webp" alt="마우스 커서에 매달려 웃고 있는 밐빵이" width="400"> |
+
 ## 원본과 다른 점
 
 - **GNOME Wayland 지원**: 원본은 Wayland에서 창 모드로만 열립니다. 여기서는 작은 셸 확장이 커서와 창의 위치를 알려 주어 바탕화면에서 놀고 창 위에 앉습니다.
 - **상단 막대 메뉴**: 트레이 아이콘을 보여 주는 확장이 없으면 소리, 홈페이지, 종료 메뉴가 상단 막대에 나타납니다.
+
+  <img src="docs/images/menu.webp" alt="상단 막대의 밐빵이 아이콘과 효과음, 공식 홈페이지, 종료 메뉴" width="300">
+
 - **모니터 이동**: Linux에서는 밐빵이를 들거나 커서에 매단 채 다른 모니터로 데려갈 수 있습니다.
+- **확장으로 켜고 끄기**: 확장을 켜면 밐빵이가 나타나고 끄면 사라집니다. 로그인할 때도 함께 시작합니다. 앱이 없으면 설치 방법을 알려 줍니다.
+- **앱으로 설치**: Linux에서 앱 목록에 등록해 터미널 없이 열 수 있고, 여러 번 열어도 한 마리만 나옵니다.
 - **소리 출력**: Linux에서는 PipeWire나 PulseAudio를 먼저 사용해 시스템에서 고른 출력 장치로 소리가 납니다.
 
 ## GNOME에서 실행하기
 
 이 포크는 빌드된 파일을 배포하지 않습니다. 아래 원본 README의 ZIP에는 이 변경이 들어 있지 않으니 소스에서 빌드하세요. [Rust와 Cargo](https://rustup.rs/), ALSA와 X11 개발 라이브러리, Xwayland가 필요합니다.
 
-1. 저장소를 받아 확장을 설치합니다.
+1. 저장소를 받아 앱과 확장을 설치합니다. 현재 사용자에게만 설치하며 관리자 권한은 필요하지 않습니다.
 
    ```sh
    git clone https://github.com/warwickpark/desktop-migu-gnome.git
    cd desktop-migu-gnome
-   tools/install-gnome.sh
+   tools/install-linux.sh
    ```
 
 2. 로그아웃했다가 다시 로그인합니다.
-3. 밐빵이를 실행합니다.
+3. 밐빵이가 나타납니다. 메뉴에서 종료했다면 앱 목록에서 **Desktop Migu**를 열거나 확장을 껐다 켜세요. 튜토리얼은 앱 아이콘을 오른쪽 클릭하면 다시 볼 수 있습니다.
 
-   ```sh
-   cargo run --release --locked
-   ```
+업데이트하려면 저장소를 새로 받은 뒤 설치 스크립트를 다시 실행하고, 확장이 바뀌었다면 재로그인하세요. 앱은 `tools/install-linux.sh --uninstall`로, 확장은 `gnome-extensions uninstall migu@mercen.net`으로 지웁니다.
 
-업데이트한 뒤 확장이 바뀌었다면 1번의 설치 스크립트를 다시 실행하고 재로그인하세요. 창 모드로 열리면 `gnome-extensions info migu@mercen.net`으로 확장이 켜져 있는지 확인하세요.
+### 확장 패키지로 설치하기
+
+`tools/package-gnome.sh`는 커밋하고 푸시한 상태에서 `dist/migu@mercen.net.shell-extension.zip`을 만듭니다. 이 파일만 있으면 저장소 없이 설치할 수 있습니다.
+
+1. `gnome-extensions install migu@mercen.net.shell-extension.zip`을 실행하고 재로그인한 뒤 확장을 켭니다.
+2. 앱이 없다는 알림에서 **터미널에서 설치**를 누릅니다. 확장과 같은 버전의 소스를 받아 빌드하며, 끝나면 밐빵이가 나타납니다. 필요한 도구가 없으면 무엇을 설치해야 하는지 알려 줍니다.
+
+   <img src="docs/images/notice.webp" alt="밐빵이 앱을 설치해 달라는 GNOME 알림과 터미널에서 설치, 명령 복사 버튼" width="450">
+
+확장을 업데이트한 뒤 앱도 맞추려면 `sh ~/.local/share/gnome-shell/extensions/migu@mercen.net/install.sh`를 실행하세요. 받은 소스는 `~/.cache/desktop-migu`에 남으며 지워도 됩니다.
+
+### 설치하지 않고 실행하기
+
+설치하지 않고 실행하려면 `tools/install-gnome.sh`로 확장만 설치하고 재로그인한 뒤 `cargo run --release --locked`를 쓰세요. 창 모드로 열리면 `gnome-extensions info migu@mercen.net`으로 확장이 켜져 있는지 확인하세요.
 
 ## 알아둘 점
 

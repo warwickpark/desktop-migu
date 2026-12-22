@@ -168,15 +168,25 @@ impl Shell {
         }
     }
 
-    /// Pass on what is chosen from the panel menu.
-    pub fn listen(&self, proxy: Proxy) -> zbus::Result<()> {
+    /// Pass on what is chosen from the panel menu, and leave with the extension.
+    pub fn listen(self: &Arc<Self>, proxy: Proxy) -> zbus::Result<()> {
         let source = zbus::blocking::Proxy::new(&self.connection, NAME, PATH, NAME)?;
         let chosen = source.receive_signal("Chosen")?;
+        let shell = self.clone();
         thread::spawn(move || {
             for message in chosen {
                 let command = match message.body().deserialize::<&str>() {
                     Ok("sound") => Command::ToggleSound,
                     Ok("quit") => Command::Quit,
+                    // The Shell also restarts an extension when another one is
+                    // turned off. Only go if it does not come back.
+                    Ok("leave") => {
+                        thread::sleep(PATIENCE);
+                        if shell.ask_pointer().is_ok() {
+                            continue;
+                        }
+                        Command::Quit
+                    }
                     Ok("website") => {
                         crate::tray::open_website();
                         continue;
