@@ -19,7 +19,7 @@
 
 ## GNOME에서 실행하기
 
-이 포크는 빌드된 파일을 배포하지 않습니다. 아래 원본 README의 다운로드 파일에는 이 변경이 들어 있지 않으니 소스에서 빌드하세요. [Rust와 Cargo](https://rustup.rs/), ALSA, X11, Wayland, xkbcommon 개발 라이브러리, Xwayland가 필요합니다.
+이 포크는 빌드된 파일을 배포하지 않습니다. 아래 원본 README의 다운로드 파일에는 이 변경이 들어 있지 않으니 소스에서 빌드하세요. [Rust 1.95 이상과 Cargo](https://rustup.rs/), ALSA, X11, Wayland, xkbcommon 개발 라이브러리, Xwayland가 필요합니다.
 
 1. 저장소를 받아 앱과 확장을 설치합니다. 현재 사용자에게만 설치하며 관리자 권한은 필요하지 않습니다.
 
@@ -40,7 +40,7 @@
 `tools/package-gnome.sh`는 커밋하고 푸시한 상태에서 `dist/migu@mercen.net.shell-extension.zip`을 만듭니다. 이 파일만 있으면 저장소 없이 설치할 수 있습니다.
 
 1. `gnome-extensions install migu@mercen.net.shell-extension.zip`을 실행하고 재로그인한 뒤 확장을 켭니다.
-2. 앱이 없다는 알림에서 **터미널에서 설치**를 누릅니다. 확장과 같은 버전의 소스를 받아 빌드하며, 끝나면 밐빵이가 나타납니다. 필요한 도구가 없으면 무엇을 설치해야 하는지 알려 줍니다.
+2. 앱이 없다는 알림에서 **터미널에서 설치**를 누릅니다. 확장과 같은 버전의 소스를 받아 빌드하며, 끝나면 밐빵이가 나타납니다. 빌드에 필요한 도구가 없으면 Fedora, Ubuntu, Arch Linux에서는 물어본 뒤 설치하며, 이때만 관리자 암호가 필요합니다. 다른 배포판에서는 무엇이 필요한지 알려 줍니다.
 
    <img src="docs/images/notice.webp" alt="밐빵이 앱을 설치해 달라는 GNOME 알림과 터미널에서 설치, 명령 복사 버튼" width="450">
 
