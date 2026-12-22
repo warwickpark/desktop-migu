@@ -1,5 +1,6 @@
 //! X11 window ledges, kept deliberately separate from the Wayland backend.
-//! Wayland does not permit clients to enumerate arbitrary application windows.
+//! Wayland does not permit clients to enumerate arbitrary application windows,
+//! so a GNOME Shell extension answers in place of the X server there.
 use super::{WindowRect, WorkArea};
 use glam::Vec2;
 use std::{
@@ -12,6 +13,8 @@ use winit::{
     monitor::MonitorHandle,
     window::WindowAttributes,
 };
+
+pub mod shell;
 
 type Xid = c_ulong;
 type Atom = c_ulong;
@@ -114,8 +117,11 @@ thread_local! {
 impl Connection {
     fn open() -> Option<Self> {
         // Xwayland also exports DISPLAY. A native Wayland session must remain
-        // windowed because Xwayland cannot describe its native application tree.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_none() {
+        // windowed because Xwayland cannot describe its native application tree,
+        // unless the Shell extension does.
+        if std::env::var_os("DISPLAY").is_none()
+            || (std::env::var_os("WAYLAND_DISPLAY").is_some() && shell::get().is_none())
+        {
             return None;
         }
         let display = unsafe { XOpenDisplay(ptr::null()) };
@@ -246,6 +252,10 @@ impl Drop for Connection {
 
 pub(super) fn available() -> bool {
     with_connection(|connection| {
+        // A Wayland compositor always blends.
+        if shell::get().is_some() {
+            return true;
+        }
         let atom = connection.atom(&format!("_NET_WM_CM_S{}", connection.screen()));
         atom != 0 && unsafe { XGetSelectionOwner(connection.0, atom) } != 0
     })
@@ -292,6 +302,10 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
 
 // The pointer in root coordinates, with the buttons held down.
 fn pointer() -> Option<(c_int, c_int, c_uint)> {
+    // Xwayland loses sight of the pointer over native windows.
+    if let Some(shell) = shell::get() {
+        return shell.pointer();
+    }
     with_connection(|connection| {
         let (mut root, mut child, mut root_x, mut root_y, mut win_x, mut win_y, mut mask) =
             (0, 0, 0, 0, 0, 0, 0);
@@ -327,12 +341,20 @@ pub(super) fn button() -> bool {
 }
 
 pub(super) fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+    use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+    if shell::get().is_some() {
+        // Keeps her out of the overview and the window switcher.
+        return attributes.with_x11_window_type(vec![WindowType::Utility]);
+    }
     attributes
 }
 
 /// Return mapped EWMH clients from front to back. Panels and dialogs remain in
 /// the list to mask hidden ledges, while only normal application windows host one.
 pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+    if let Some(shell) = shell::get() {
+        return Some(on_area(area, shell.windows()?));
+    }
     with_connection(|connection| {
         let clients = connection.cardinals(
             connection.root(),
@@ -394,4 +416,50 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
         }
         out
     })
+}
+
+/// Windows reported by the Shell, in the pixels of the work area.
+fn on_area(area: &WorkArea, frames: Vec<shell::Frame>) -> Vec<WindowRect> {
+    let (w, h) = (area.size.width as f32, area.size.height as f32);
+    frames
+        .into_iter()
+        .map(|(id, x, y, width, height, fullscreen, platform)| {
+            let (x, y) = (x - area.origin.x, y - area.origin.y);
+            WindowRect {
+                id,
+                left: x as f32,
+                top: y as f32,
+                right: (x + width) as f32,
+                bottom: (y + height) as f32,
+                fullscreen,
+                platform,
+            }
+        })
+        .filter(|r| r.right > 0. && r.bottom > 0. && r.left < w && r.top < h)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_windows_move_to_the_work_area_and_keep_their_order() {
+        let area = WorkArea {
+            origin: PhysicalPosition::new(0, 32),
+            size: PhysicalSize::new(1920, 1048),
+        };
+        let rects = on_area(
+            &area,
+            vec![
+                (7, 100, 232, 800, 600, false, true),
+                (8, 1920, 32, 800, 600, false, true),
+                (9, 0, 0, 1920, 1080, true, true),
+            ],
+        );
+        assert_eq!(rects.iter().map(|r| r.id).collect::<Vec<_>>(), [7, 9]);
+        let r = rects[0];
+        assert_eq!((r.left, r.top, r.right, r.bottom), (100., 200., 900., 800.));
+        assert!(rects[1].fullscreen && rects[1].top == -32.);
+    }
 }

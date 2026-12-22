@@ -1456,6 +1456,7 @@ dependencies = [
  "tray-icon",
  "wgpu",
  "winit",
+ "zbus",
 ]
 
 [[package]]

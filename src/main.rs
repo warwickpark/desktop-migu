@@ -844,6 +844,12 @@ fn main() -> Result<()> {
                 ActivationPolicy::Regular
             });
     }
+    #[cfg(target_os = "linux")]
+    if desktop::requested() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        // Wayland has no way to place her or keep her on top. Xwayland does.
+        builder.with_x11();
+    }
     let event_loop = builder.build()?;
     let mut app = App {
         stage: None,
