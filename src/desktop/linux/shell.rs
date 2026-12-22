@@ -140,6 +140,12 @@ impl Shell {
         state
     }
 
+    /// Every question gets the previous answer. Ask on each frame, even while
+    /// nobody needs one, so that the next answer is never an old one.
+    pub fn watch(&self) {
+        drop(self.want());
+    }
+
     pub fn pointer(&self) -> Option<Pointer> {
         self.want().pointer
     }
