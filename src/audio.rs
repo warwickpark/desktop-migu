@@ -166,8 +166,9 @@ impl Output {
         #[cfg(target_os = "linux")]
         for name in ["pipewire", "pulse"] {
             let server = host
-                .output_devices()?
-                .find(|device| device.name().is_ok_and(|n| n == name));
+                .output_devices()
+                .ok()
+                .and_then(|mut all| all.find(|device| device.name().is_ok_and(|n| n == name)));
             if let Some(output) = server.and_then(|device| Self::on(&device).ok()) {
                 return Ok(output);
             }
