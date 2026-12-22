@@ -65,7 +65,7 @@ pub fn requested() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::shell;
+pub use linux::{shell, single};
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 

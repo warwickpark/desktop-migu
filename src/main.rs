@@ -866,6 +866,11 @@ impl ApplicationHandler<Command> for App {
 fn main() -> Result<()> {
     #[cfg(windows)]
     desktop::identify();
+    #[cfg(target_os = "linux")]
+    let Some(_instance) = desktop::single::claim() else {
+        eprintln!("{} is already running", strings::PRODUCT);
+        return Ok(());
+    };
     let mut settings = Settings::load();
     if std::env::args_os().any(|s| s == "--tutorial") {
         settings.tutorial_done = false;
