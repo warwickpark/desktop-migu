@@ -97,6 +97,14 @@ impl Bounds {
             hi: Vec3::splat(f32::MIN),
         }
     }
+    fn around([a, b, c]: [Vec3; 3]) -> Self {
+        // Rounding must never hide a touch that the exact test would find.
+        let slack = Vec3::splat(1e-5);
+        Self {
+            lo: a.min(b).min(c) - slack,
+            hi: a.max(b).max(c) + slack,
+        }
+    }
     fn point(&mut self, p: Vec3) {
         self.lo = self.lo.min(p);
         self.hi = self.hi.max(p);
@@ -283,9 +291,16 @@ impl Contacts {
                     {
                         continue;
                     }
+                    // Most triangles in two touching groups are apart. Their
+                    // boxes tell that much sooner than the exact test.
                     let aa = r.triangle(p, left);
+                    let near = Bounds::around(aa);
+                    if !near.overlaps(t.bounds) {
+                        continue;
+                    }
                     for &right in &v.tris[t.group.clone()] {
-                        if crosses(aa, r.triangle(p, right)) {
+                        let bb = r.triangle(p, right);
+                        if near.overlaps(Bounds::around(bb)) && crosses(aa, bb) {
                             return true;
                         }
                     }
@@ -350,5 +365,33 @@ pub fn cuffs(r: &Rig, p: &mut [Vec3], center: f32) {
         if a.x.abs() > 0.23 && a.y < 0.58 {
             flatten(&mut p[i], a.x.signum(), 0.006);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_never_hide_a_crossing() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut hits = 0;
+        for _ in 0..200_000 {
+            let [a, b] = [0, 1].map(|_| {
+                let center = Vec3::new(random(), random(), random()) * 0.12;
+                [0, 1, 2].map(|_| center + Vec3::new(random(), random(), random()) * 0.06)
+            });
+            if crosses(a, b) {
+                hits += 1;
+                assert!(Bounds::around(a).overlaps(Bounds::around(b)));
+            }
+        }
+        assert!(hits > 1_000, "{hits}");
     }
 }

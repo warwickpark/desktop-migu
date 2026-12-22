@@ -18,7 +18,7 @@ const app = {
   description: text.about,
   url,
   image,
-  operatingSystem: ["macOS (Apple silicon)", "Windows 10/11 (x64)"],
+  operatingSystem: ["macOS (Apple silicon)", "Windows 10/11 (x64)", "Linux (x64)"],
   downloadUrl: Object.values(downloads),
   inLanguage: locales.map(language),
   isAccessibleForFree: true,
@@ -109,6 +109,11 @@ const json = (data) => JSON.stringify(data).replaceAll("<", "\\u003c");
           <span><b>Windows</b><small data-say="windowsNeeds">{text.windowsNeeds}</small></span>
           <em data-say="best" hidden>{text.best}</em>
         </button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-key="linux" data-file={downloads.linux}>
+          <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 9l3 3-3 3M13 15h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span><b>Linux</b><small data-say="linuxNeeds">{text.linuxNeeds}</small></span>
+          <em data-say="best" hidden>{text.best}</em>
+        </button>
       </div>
       <button type="button" class="chosen" id="chosen" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">
         <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 13.1c0-2.2 1.8-3.2 1.9-3.3-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.6.8-3.3.8s-1.8-.8-2.9-.8c-1.5 0-2.9.9-3.7 2.2-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.7-1-2.8-3.8ZM14.6 6.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.7 1.3-.6.7-1 1.7-.9 2.7 1 0 2-.5 2.7-1.2Z"/></svg>
@@ -133,6 +138,7 @@ const json = (data) => JSON.stringify(data).replaceAll("<", "\\u003c");
         <ul>
           <li><a href={downloads.mac} download>Mac</a> · <span data-say="macNeeds">{text.macNeeds}</span></li>
           <li><a href={downloads.windows} download>Windows</a> · <span data-say="windowsNeeds">{text.windowsNeeds}</span></li>
+          <li><a href={downloads.linux} download>Linux</a> · <span data-say="linuxNeeds">{text.linuxNeeds}</span></li>
         </ul>
         <nav data-label="languages" aria-label={text.languages}>
           <a href="ko/" lang="ko" hreflang="ko">한국어</a>
@@ -154,18 +160,20 @@ const json = (data) => JSON.stringify(data).replaceAll("<", "\\u003c");
     <h2 id="first" data-say="how">{text.how}</h2>
     <button type="button" class="close" id="close" data-label="close" aria-label={text.close}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18"/></svg></button>
   </div>
-  <p class="signing-note" data-say="why">{text.why}</p>
+  <p class="signing-note" id="signing-note" data-say="why">{text.why}</p>
   <div class="tabs" id="tabs" role="group" data-label="platform" aria-label={text.platform}>
     <button type="button" data-system="mac"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M16.8 13.1c0-2.2 1.8-3.2 1.9-3.3-1-1.5-2.6-1.7-3.2-1.7-1.4-.1-2.6.8-3.3.8s-1.8-.8-2.9-.8c-1.5 0-2.9.9-3.7 2.2-1.6 2.8-.4 6.9 1.1 9.1.8 1.1 1.7 2.3 2.9 2.3 1.1 0 1.6-.7 3-.7s1.8.7 3 .7c1.3 0 2.1-1.1 2.8-2.2.9-1.3 1.2-2.5 1.2-2.6 0 0-2.7-1-2.8-3.8ZM14.6 6.6c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.7 1.3-.6.7-1 1.7-.9 2.7 1 0 2-.5 2.7-1.2Z"/></svg>Mac</button>
     <button type="button" data-system="windows"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.1 10.7 4v7.4H3V5.1Zm0 7.5h7.7V20L3 18.9v-6.3Zm8.9-8.8L21 2.5v8.9h-9.1V3.8Zm0 8.8H21v8.9l-9.1-1.3v-7.6Z"/></svg>Windows</button>
+    <button type="button" data-system="linux"><svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4zM8 9l3 3-3 3M13 15h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Linux</button>
   </div>
-  <div class="lesson">
+  <div class="lesson" id="lesson">
     <div>
       <div class="film" id="film" role="img" data-label="film" aria-label={text.film}><div class="set" id="set"></div></div>
       <button type="button" class="pause" id="pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg><span></span></button>
     </div>
     <ol class="steps" id="steps"></ol>
   </div>
+  <ol class="steps linux-steps" id="linux-steps" hidden></ol>
 </dialog>
 </body>
 </html>

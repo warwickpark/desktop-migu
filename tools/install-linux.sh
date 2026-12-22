@@ -1,45 +1,58 @@
 #!/bin/sh
-# Build Desktop Migu and add it to the applications of the current user.
-# With --app, leave the GNOME extension alone. With --uninstall, remove the app
-# again. Settings are kept.
+# Build and install Desktop Migu into the current user's ~/.local tree.
 set -eu
 cd "$(dirname "$0")/.."
-id=net.mercen.migu
-bin="$HOME/.local/bin/migu"
-data="${XDG_DATA_HOME:-$HOME/.local/share}"
-entry="$data/applications/$id.desktop"
-icon="$data/icons/hicolor/512x512/apps/$id.png"
 
-refresh() {
-  if command -v update-desktop-database >/dev/null; then
-    update-desktop-database -q "$data/applications" || true
-  fi
-  # A cache without the icon would hide it. Themes without one need nothing.
-  if [ -f "$data/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null; then
-    gtk-update-icon-cache -qtf "$data/icons/hicolor" || true
-  fi
-}
+autostart=0
+skip_build=0
+input_access=0
+remove_input_access=0
+for arg in "$@"; do
+  case "$arg" in
+    --autostart) autostart=1 ;;
+    --skip-build) skip_build=1 ;;
+    --input-access) input_access=1 ;;
+    --remove-input-access) remove_input_access=1 ;;
+    -h|--help)
+      echo "Usage: tools/install-linux.sh [--autostart] [--skip-build] [--input-access|--remove-input-access]"
+      echo "Builds the release binary and installs it under ~/.local."
+      echo "--autostart adds an XDG autostart entry."
+      echo "--skip-build reuses an existing target/release/migu."
+      echo "--input-access grants the active seat user logind uaccess read/write ACLs to non-keyboard pointer nodes. Migu opens them read-only."
+      echo "--remove-input-access removes Migu's udev rule and reloads udev rules."
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
 
-case "${1:-}" in
-  "" | --app) ;;
-  --uninstall)
-    rm -f "$bin" "$entry" "$icon"
-    refresh
-    echo "Removed. The GNOME extension stays: gnome-extensions uninstall migu@mercen.net"
-    exit ;;
-  *) echo "Usage: $0 [--app | --uninstall]" >&2; exit 2 ;;
-esac
-
-cargo build --release --locked
-install -D -m 755 "${CARGO_TARGET_DIR:-target}/release/migu" "$bin"
-install -D -m 644 assets/icons/icon.png "$icon"
-# The session may not search ~/.local/bin, so name the file in full.
-mkdir -p "${entry%/*}"
-sed "s|^Exec=migu|Exec=\"$bin\"|" "assets/linux/$id.desktop" > "$entry"
-chmod 644 "$entry"
-refresh
-echo "Added Desktop Migu to your applications."
-
-if [ "${1:-}" != --app ] && command -v gnome-shell >/dev/null; then
-  sh tools/install-gnome.sh
+if [ "$input_access" = 1 ] && [ "$remove_input_access" = 1 ]; then
+  echo "Choose only one input-access option." >&2
+  exit 2
 fi
+if [ "$remove_input_access" = 1 ]; then
+  skip_build=1
+fi
+
+if [ "$skip_build" = 0 ]; then
+  . ./tools/release-env.sh
+  MIGU_VERSION=$(migu_version)
+  export MIGU_VERSION
+  cargo build --release --locked --bin migu
+fi
+
+# Use the same launcher and XDG installation logic as the release archive.
+set -- --from-build
+if [ "$autostart" = 1 ]; then
+  set -- "$@" --autostart
+fi
+if [ "$input_access" = 1 ]; then
+  set -- "$@" --input-access
+fi
+if [ "$remove_input_access" = 1 ]; then
+  set -- "$@" --remove-input-access
+fi
+exec ./packaging/linux/install.sh "$@"

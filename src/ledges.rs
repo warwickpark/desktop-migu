@@ -76,13 +76,16 @@ pub fn visible(windows: &[WindowRect], view: &View) -> Vec<Ledge> {
     let mut spans = Vec::new();
     for (i, w) in windows.iter().enumerate() {
         let origin = view.world(Vec2::new(w.left, w.top));
-        let left = w.left.max(0.);
-        let right = w.right.min(view.size[0] as f32);
+        // Clip for visibility only. A monitor seam is not a window edge:
+        // the supporting part of a straddling frame can span both displays.
+        let (left, right) = (w.left, w.right);
         if !w.platform
             || w.fullscreen
             || origin.y <= 0.03
             || w.top < (HEIGHT + 0.12) * view.scale
             || right <= left
+            || right <= 0.
+            || left >= view.size[0] as f32
             || w.bottom - w.top < 0.30 * view.scale
         {
             continue;
@@ -103,7 +106,7 @@ pub fn visible(windows: &[WindowRect], view: &View) -> Vec<Ledge> {
             }
         }
         for &(a, b) in &spans {
-            if b - a >= 0.55 * view.scale {
+            if b > 0. && a < view.size[0] as f32 && b - a >= 0.55 * view.scale {
                 ledges.push(Ledge {
                     id: w.id,
                     anchor: origin.x,

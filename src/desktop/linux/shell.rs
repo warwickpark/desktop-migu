@@ -1,9 +1,6 @@
 //! Wayland keeps the pointer and other windows to the compositor. On GNOME, a
 //! small Shell extension reports them, while she herself runs on Xwayland.
-use crate::{
-    strings::Strings,
-    tray::{Command, Proxy},
-};
+use crate::tray::{Command, Proxy};
 use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
     thread,
@@ -15,19 +12,24 @@ const NAME: &str = "net.mercen.migu.Shell";
 const PATH: &str = "/net/mercen/migu/Shell";
 // The Shell is busy for a moment when it starts or opens the overview.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// Opens the id of a size in the panel menu, before its percentage.
+pub const SIZE: &str = "size:";
 const WINDOWS: Duration = Duration::from_millis(40);
 
 /// Position in root pixels, and the X11 button mask.
 pub type Pointer = (i32, i32, u32);
 /// Id, x, y, width, height, fullscreen, and whether she can sit on it.
 pub type Frame = (u64, i32, i32, i32, i32, bool, bool);
+/// What the panel menu sends back, its label, the submenu it belongs to if any,
+/// and whether it is checked: 0 or 1, or -1 for a plain item. A line has no id.
+pub type Entry = (String, String, String, i32);
 
 #[derive(Default)]
 struct State {
     wanted: bool,
     pointer: Option<Pointer>,
     windows: Option<Vec<Frame>>,
-    menu: Option<(&'static Strings, bool)>,
+    menu: Option<Vec<Entry>>,
     // The extension does not know the current menu yet.
     stale: bool,
 }
@@ -101,7 +103,8 @@ impl Shell {
                 state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
             state.wanted = false;
-            let menu = state.menu.filter(|_| std::mem::take(&mut state.stale));
+            let stale = std::mem::take(&mut state.stale);
+            let menu = state.menu.clone().filter(|_| stale);
             drop(state);
 
             let pointer = self.ask_pointer();
@@ -121,14 +124,12 @@ impl Shell {
                     self.state().windows = Some(windows);
                 }
             }
-            if let Some((text, on)) = menu {
-                let labels = (text.sound, text.website, text.quit, on);
-                if let Err(e) =
+            if let Some(menu) = menu
+                && let Err(e) =
                     self.connection
-                        .call_method(Some(NAME), PATH, Some(NAME), "ShowMenu", &labels)
-                {
-                    eprintln!("No panel menu: {e}");
-                }
+                        .call_method(Some(NAME), PATH, Some(NAME), "ShowMenu", &(menu,))
+            {
+                eprintln!("No panel menu: {e}");
             }
         }
     }
@@ -154,18 +155,11 @@ impl Shell {
         self.want().windows.clone()
     }
 
-    pub fn show_menu(&self, text: &'static Strings, sound: bool) {
+    pub fn show_menu(&self, menu: Vec<Entry>) {
         let mut state = self.state();
-        state.menu = Some((text, sound));
+        state.menu = Some(menu);
         state.stale = true;
         self.wake.notify_one();
-    }
-
-    pub fn set_sound(&self, on: bool) {
-        let text = self.state().menu.map(|(text, _)| text);
-        if let Some(text) = text {
-            self.show_menu(text, on);
-        }
     }
 
     /// Pass on what is chosen from the panel menu, and leave with the extension.
@@ -191,7 +185,11 @@ impl Shell {
                         crate::tray::open_website();
                         continue;
                     }
-                    _ => continue,
+                    Ok(id) => match id.strip_prefix(SIZE).and_then(|size| size.parse().ok()) {
+                        Some(size) => Command::SetSize(size),
+                        None => continue,
+                    },
+                    Err(_) => continue,
                 };
                 if proxy.send_event(command).is_err() {
                     break;

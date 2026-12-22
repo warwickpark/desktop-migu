@@ -13,6 +13,7 @@ ${en.playTips}
 
 - [Mac](${downloads.mac}) · ${en.macNeeds}
 - [Windows](${downloads.windows}) · ${en.windowsNeeds}
+- [Linux](${downloads.linux}) · ${en.linuxNeeds}
 
 ## Languages
 

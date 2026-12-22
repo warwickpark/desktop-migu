@@ -4,7 +4,7 @@ import { teach } from "./guide.js";
 const $ = (id) => document.getElementById(id);
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
-// Suggest the file for this computer, and let people pick the other one.
+// Suggest the file for this computer, and let people pick another platform.
 const chosen = $("chosen");
 const menu = $("menu");
 const options = [...menu.querySelectorAll("button")];
@@ -48,13 +48,15 @@ document.addEventListener("pointerdown", (event) => {
 const agent = navigator.userAgent;
 const apple = /Mac|iPhone|iPad/.test(agent);
 const phone = /Android|iPhone|iPad/.test(agent) || (apple && navigator.maxTouchPoints > 1);
-const here = phone ? null : /Windows/.test(agent) ? "windows" : apple ? "mac" : null;
+const linux = /Linux/.test(agent) && !/Android/.test(agent);
+const linuxX64 = linux && /x86_64|x86-64|amd64|x64/i.test(agent);
+const here = phone ? null : /Windows/.test(agent) ? "windows" : apple ? "mac" : linuxX64 ? "linux" : null;
 const tell = (text) => { $("status").textContent = text; $("status").hidden = false; };
-pick(here ?? (apple ? "mac" : "windows"));
+pick(here ?? (linux ? "linux" : apple ? "mac" : "windows"));
 if (here) options.find((o) => o.dataset.key === here).querySelector("em").hidden = false;
 // Nothing to open on a phone.
 $("how").hidden = phone;
-if (!here && !phone) tell(say.other);
+if (!here && !phone) tell(linux ? say.linuxUnsupported : say.other);
 // A phone can't run her: where the suggestion would be, ask for a computer.
 // Picking a file from the menu still works.
 if (phone) {
@@ -65,16 +67,17 @@ if (phone) {
   $("download").removeAttribute("download");
   system = null;
 }
-// Chrome can tell an Intel Mac apart. Safari never says.
-if (here === "mac") {
-  navigator.userAgentData?.getHighEntropyValues(["architecture"]).then(({ architecture }) => {
-    if (architecture !== "x86") return;
+// Chromium can report the actual architecture even when its user agent is generic.
+if (here === "mac" || here === "linux") {
+  navigator.userAgentData?.getHighEntropyValues(["architecture", "bitness"]).then(({ architecture, bitness }) => {
+    const unsupported = here === "mac" ? architecture === "x86" : architecture === "arm" || bitness === "32";
+    if (!unsupported) return;
     for (const o of options) o.querySelector("em").hidden = true;
-    tell(say.intel);
+    tell(here === "mac" ? say.intel : say.linuxUnsupported);
   }).catch(() => {});
 }
 
-// Unsigned apps need a hand the first time. Let the download start first.
+// Let the download start before showing the setup guide.
 $("how").onclick = () => teach(system);
 $("download").addEventListener("click", (event) => {
   // Nothing picked yet on a phone: show the choices instead.

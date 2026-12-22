@@ -1,6 +1,5 @@
 use crate::doodles::{CAPACITY, InstanceData, Sprite};
 use crate::rig::{Fabric, HEIGHT, Hit, Rig};
-use anyhow::Result;
 use glam::{Vec2, Vec3};
 use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::{util::DeviceExt, *};
@@ -160,19 +159,17 @@ impl Drawing {
         Some(hit)
     }
 }
-pub async fn device(
+pub async fn adapter(
     instance: &Instance,
     surface: Option<&Surface<'_>>,
-) -> Result<(Adapter, Device, Queue)> {
-    let adapter = instance
+) -> Result<Adapter, RequestAdapterError> {
+    instance
         .request_adapter(&RequestAdapterOptions {
             compatible_surface: surface,
             power_preference: PowerPreference::LowPower,
             ..Default::default()
         })
-        .await?;
-    let (d, q) = adapter.request_device(&DeviceDescriptor::default()).await?;
-    Ok((adapter, d, q))
+        .await
 }
 struct Tile {
     paint: TextureView,

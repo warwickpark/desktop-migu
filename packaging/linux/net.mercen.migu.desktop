@@ -6,6 +6,7 @@ Comment[ko]=커서에 매달려 그네를 타고 창 위에 앉는 3D 데스크�
 Comment[ja]=カーソルにぶら下がり、ウィンドウに座る3Dデスクトップペット、ふわ
 Comment[zh]=挂在鼠标上荡秋千、坐在窗口上的 3D 桌面宠物 Fufu
 Exec=migu
+TryExec=migu
 Icon=net.mercen.migu
 Terminal=false
 Categories=Game;Amusement;

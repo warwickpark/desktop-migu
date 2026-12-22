@@ -296,32 +296,62 @@ impl Brain {
         self.support.is_some() || matches!(self.act, Hold | Hang | Drop | Leap | Hop)
     }
 
+    /// The window and distance from its left edge, before screen clipping.
+    pub fn window_contact(&self) -> Option<(u64, f32)> {
+        self.support.map(|s| (s.id, self.x - s.anchor))
+    }
+
+    fn shift_x(&mut self, dx: f32) {
+        self.x += dx;
+        self.bump_x += dx;
+        self.dest += dx;
+        self.hop_origin += dx;
+        self.hop_target += dx;
+    }
+
+    pub fn resize_floor(&mut self, ratio: f32) {
+        if self.support.is_none() {
+            let edge = self.edge();
+            self.shift_x((self.x * ratio).clamp(-edge, edge) - self.x);
+        }
+    }
+
+    /// The window she is on and her own place in the world.
+    pub fn seat(&self) -> Option<(u64, Vec2)> {
+        self.support.map(|s| (s.id, Vec2::new(self.x, self.y)))
+    }
+
     // Preserve the contact's distance from the window frame through movement,
     // zoom and changes to the visible parts of a partially covered edge.
     pub fn set_ledges(&mut self, ledges: Vec<Ledge>, scale_ratio: f32) {
         self.ledges = ledges;
         let Some(old) = self.support else { return };
         let offset = (self.x - old.anchor) * scale_ratio;
-        if let Some(new) = self.ledges.iter().copied().find(|s| {
-            let x = s.anchor + offset;
-            let limit = if self.act.runs() || self.act == Bump {
-                self.limits.x - BUMP_REACH - SCREEN_MARGIN
-            } else {
-                self.edge()
-            };
-            s.id == old.id && s.supports(x) && x.abs() <= limit
-        }) {
-            let dx = new.anchor + offset - self.x;
-            self.x += dx;
-            self.bump_x += dx;
-            self.y += new.y - old.y;
-            self.dest += dx;
-            self.hop_origin += dx;
-            self.hop_target += dx;
-            self.support = Some(new);
+        let limit = if self.act.runs() || self.act == Bump {
+            (self.limits.x - BUMP_REACH - SCREEN_MARGIN).max(0.)
         } else {
-            self.step_off();
+            self.edge()
+        };
+        for &new in &self.ledges {
+            let contact = new.anchor + offset;
+            let x = contact.clamp(-limit, limit);
+            if new.id != old.id || contact.abs() > self.limits.x || !new.supports(contact) {
+                continue;
+            }
+            self.shift_x(x - self.x);
+            self.y += new.y - old.y;
+            // Keep the displayed feet and their support in the same space.
+            // The frame-relative offset survives clipping and the next tick.
+            let shift = x - contact;
+            self.support = Some(Ledge {
+                anchor: x - offset,
+                left: new.left + shift,
+                right: new.right + shift,
+                ..new
+            });
+            return;
         }
+        self.step_off();
     }
 
     fn step_off(&mut self) {
@@ -713,16 +743,8 @@ impl Brain {
         self.ledges.clear();
         self.walls.clear();
         self.support = None;
-        self.x += by.x;
+        self.shift_x(by.x);
         self.y += by.y;
-        for x in [
-            &mut self.bump_x,
-            &mut self.dest,
-            &mut self.hop_origin,
-            &mut self.hop_target,
-        ] {
-            *x += by.x;
-        }
         self.pointer = self.pointer.map(|p| p + by);
         for hit in [&mut self.hold, &mut self.tail_grip, &mut self.dent]
             .into_iter()

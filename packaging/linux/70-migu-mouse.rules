@@ -1,0 +1,6 @@
+# Let logind grant the active seat user access to pointer-only devices so
+# Desktop Migu can track a niri cursor. uaccess uses a read/write ACL, though
+# Migu opens these nodes read-only. Exclude hybrid keyboard nodes explicitly.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_POINTINGSTICK}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"

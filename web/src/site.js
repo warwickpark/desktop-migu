@@ -16,4 +16,5 @@ const latest = `${repository}/releases/latest/download/`;
 export const downloads = {
   mac: latest + "Desktop-Migu-macOS-arm64.zip",
   windows: latest + "Desktop-Migu-Windows-x64.zip",
+  linux: latest + "Desktop-Migu-Linux-x64.tar.gz",
 };
