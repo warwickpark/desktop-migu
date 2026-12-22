@@ -1,5 +1,5 @@
 //! Pointer recognizer. A press is tentative until its path distinguishes lifting,
-//! squishing, brushing and stroking. There is no system-wide input capture.
+//! squishing, brushing and stroking.
 use crate::{
     brain::{Action, Brain, Intent},
     render::Drawing,
@@ -92,8 +92,38 @@ impl Swing {
         false
     }
 }
+/// evdev counts have no fixed conversion to pixels. Measure the same stroke
+/// at overlapping sensitivities, before clamping the estimated cursor to the
+/// output. The normal timing, turn count and loop rejection still apply.
+#[derive(Default)]
+struct RelativeSwing {
+    offset: Vec2,
+    samples: [Swing; 6],
+    last: f32,
+}
+
+impl RelativeSwing {
+    fn push(&mut self, delta: Vec2, t: f32) -> bool {
+        if t - self.last > 0.45 {
+            *self = Self::default();
+        }
+        self.last = t;
+        self.offset += delta;
+        let mut scale = 24.;
+        for swing in &mut self.samples {
+            if swing.push(self.offset / scale, t, None) {
+                *self = Self::default();
+                return true;
+            }
+            scale *= 4.;
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 pub struct Gesture {
+    relative: RelativeSwing,
     down: Option<Contact>,
     last: Option<(Vec2, f32)>,
     v: Vec2,
@@ -126,6 +156,7 @@ impl Gesture {
         }
     }
     fn reset_strokes(&mut self) {
+        self.relative = RelativeSwing::default();
         self.swing = Swing::default();
         self.shaking = Swing::default();
         self.pat_length = 0.;
@@ -182,7 +213,7 @@ impl Gesture {
         }
         None
     }
-    pub fn moved(&mut self, p: Vec2, t: f32, b: &mut Brain, r: &Rig, drawing: &Drawing) {
+    fn track(&mut self, p: Vec2, t: f32, b: &mut Brain) -> Vec2 {
         let (last, at) = self.last.replace((p, t)).unwrap_or((p, t));
         let d = p - last;
         let dt = (t - at).clamp(0.003, 0.18);
@@ -196,6 +227,26 @@ impl Gesture {
         {
             b.respond(Intent::Shake(1.));
         }
+        d
+    }
+    /// Extrapolated global motion from evdev. It can drive the empty-space
+    /// call gesture and chase, but never hovers or pats her body because its
+    /// position is approximate and not delivered by the compositor.
+    pub fn moved_remote(&mut self, p: Vec2, delta: Vec2, t: f32, b: &mut Brain) {
+        self.track(p, t, b);
+        self.swing = Swing::default();
+        if self.down.is_some() || matches!(b.act, Action::Hang | Action::Hold | Action::Drop) {
+            return;
+        }
+        if (self.last_call == 0. || t - self.last_call > 1.2) && self.relative.push(delta, t) {
+            b.respond(Intent::Call);
+            self.last_call = t;
+        }
+    }
+
+    pub fn moved(&mut self, p: Vec2, t: f32, b: &mut Brain, r: &Rig, drawing: &Drawing) {
+        self.relative = RelativeSwing::default();
+        let d = self.track(p, t, b);
         if let Some(c) = &mut self.down {
             // A single downstroke can outlast the whole sit-down. Wait for
             // a fresh contact before it can squeeze or lift her again.

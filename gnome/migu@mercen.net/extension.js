@@ -30,10 +30,7 @@ const INTERFACE = `
       <arg type="a(tiiiibb)" direction="out" name="windows"/>
     </method>
     <method name="ShowMenu">
-      <arg type="s" direction="in" name="sound"/>
-      <arg type="s" direction="in" name="website"/>
-      <arg type="s" direction="in" name="quit"/>
-      <arg type="b" direction="in" name="on"/>
+      <arg type="a(sssi)" direction="in" name="menu"/>
     </method>
     <signal name="Chosen">
       <arg type="s" name="item"/>
@@ -218,49 +215,83 @@ export default class MiguExtension extends Extension {
         return windows;
     }
 
-    // The app asks for this only if nothing shows its usual tray icon.
-    ShowMenuAsync([sound, website, quit, on], invocation) {
+    // The app asks for this only if nothing shows its usual tray icon. It sends
+    // the whole menu again when a choice changes.
+    ShowMenuAsync([entries], invocation) {
         const app = invocation.get_sender();
         if (this._app !== app) {
             this._hideMenu();
             this._app = app;
-            this._addMenu(sound, website, quit, on);
+            this._addMenu(entries);
             this._watch = Gio.DBus.session.watch_name(app,
                 Gio.BusNameWatcherFlags.NONE, null, () => this._hideMenu());
-        } else {
-            this._on = on;
-            this._sound.setToggleState(on);
         }
+        for (const [id, , , state] of entries)
+            this._items.get(id)?.show(state === 1);
         invocation.return_value(null);
     }
 
-    _addMenu(sound, website, quit, on) {
+    _addMenu(entries) {
         this._button = new PanelMenu.Button(0.5, this.metadata.name);
         this._button.add_child(new St.Icon({
             gicon: Gio.icon_new_for_string(`${this.path}/icon.png`),
             style_class: 'system-status-icon',
         }));
-        const {menu} = this._button;
-        // The app decides, and answers with the state it has settled on. That
-        // moves the switch too, so only a different state is a choice.
-        this._on = on;
-        this._sound = new PopupMenu.PopupSwitchMenuItem(sound, on);
-        this._sound.connect('toggled', (_item, state) => {
-            if (state !== this._on)
-                this._choose('sound');
-        });
-        menu.addMenuItem(this._sound);
-        menu.addAction(website, () => this._choose('website'));
-        menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        menu.addAction(quit, () => this._choose('quit'));
+        this._items = new Map();
+        const groups = new Map();
+        for (const [id, label, group, state] of entries) {
+            let {menu} = this._button;
+            if (group) {
+                if (!groups.has(group)) {
+                    groups.set(group, new PopupMenu.PopupSubMenuMenuItem(group));
+                    menu.addMenuItem(groups.get(group));
+                }
+                ({menu} = groups.get(group));
+            }
+            if (!id)
+                menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+            else if (state < 0)
+                menu.addAction(label, () => this._choose(id));
+            else
+                menu.addMenuItem(group ? this._option(id, label) : this._switch(id, label));
+        }
         Main.panel.addToStatusArea(this.uuid, this._button);
+    }
+
+    // One of several, such as a size.
+    _option(id, label) {
+        const item = new PopupMenu.PopupMenuItem(label);
+        item.connect('activate', () => this._choose(id));
+        this._items.set(id, {
+            show: on => item.setOrnament(
+                on ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE),
+        });
+        return item;
+    }
+
+    // The app decides, and answers with the state it has settled on. That moves
+    // the switch too, so only a different state is a choice.
+    _switch(id, label) {
+        let current = false;
+        const item = new PopupMenu.PopupSwitchMenuItem(label, current);
+        item.connect('toggled', (_item, state) => {
+            if (state !== current)
+                this._choose(id);
+        });
+        this._items.set(id, {
+            show: on => {
+                current = on;
+                item.setToggleState(on);
+            },
+        });
+        return item;
     }
 
     _hideMenu() {
         if (this._watch)
             Gio.DBus.session.unwatch_name(this._watch);
         this._button?.destroy();
-        this._watch = this._button = this._sound = this._app = null;
+        this._watch = this._button = this._items = this._app = null;
     }
 
     _choose(item) {

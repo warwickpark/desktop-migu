@@ -22,7 +22,7 @@ for tool in git cargo cc pkg-config; do
   command -v "$tool" >/dev/null || missing="$missing $tool"
 done
 if command -v pkg-config >/dev/null; then
-  for library in alsa x11; do
+  for library in alsa x11 wayland-client xkbcommon; do
     pkg-config --exists "$library" || missing="$missing $library"
   done
 fi
@@ -30,9 +30,9 @@ if [ -n "$missing" ]; then
   echo "These are needed first:$missing" >&2
   id=$(. /etc/os-release 2>/dev/null && echo "${ID:-} ${ID_LIKE:-}") || id=
   case " $id " in
-    *" arch "*) echo "  sudo pacman -S --needed git rust base-devel alsa-lib libx11" ;;
-    *" debian "* | *" ubuntu "*) echo "  sudo apt install git build-essential pkg-config libasound2-dev libx11-dev" ;;
-    *" fedora "*) echo "  sudo dnf install git gcc pkgconf-pkg-config alsa-lib-devel libX11-devel" ;;
+    *" arch "*) echo "  sudo pacman -S --needed git rust base-devel alsa-lib libx11 wayland libxkbcommon" ;;
+    *" debian "* | *" ubuntu "*) echo "  sudo apt install git build-essential pkg-config libasound2-dev libx11-dev libwayland-dev libxkbcommon-dev" ;;
+    *" fedora "*) echo "  sudo dnf install git gcc pkgconf-pkg-config alsa-lib-devel libX11-devel wayland-devel libxkbcommon-devel" ;;
   esac >&2
   case "$missing" in
     *cargo*) echo "Rust: https://rustup.rs" >&2 ;;
@@ -51,4 +51,4 @@ git fetch -q --depth 1 "$repo" "$revision"
 git checkout -q --force --detach FETCH_HEAD
 echo "Building. The first time takes a few minutes."
 unset CARGO_TARGET_DIR
-sh tools/install-linux.sh --app
+sh tools/install-linux.sh

@@ -4,10 +4,14 @@ use crate::strings::APP_ID;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
+const DEFAULT_SIZE: u16 = 100;
+pub const SIZES: [u16; 4] = [50, DEFAULT_SIZE, 150, 200];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub sound: bool,
     pub tutorial_done: bool,
+    pub size_percent: u16,
 }
 
 impl Default for Settings {
@@ -15,6 +19,7 @@ impl Default for Settings {
         Self {
             sound: true,
             tutorial_done: false,
+            size_percent: DEFAULT_SIZE,
         }
     }
 }
@@ -36,6 +41,17 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    pub fn zoom(self) -> f32 {
+        f32::from(self.size_percent) / 100.
+    }
+
+    pub fn next_size(self) -> u16 {
+        SIZES
+            .into_iter()
+            .find(|&size| size > self.size_percent)
+            .unwrap_or(SIZES[0])
+    }
+
     fn parse(text: &str) -> Self {
         let value: Value = serde_json::from_str(text).unwrap_or_default();
         let default = Self::default();
@@ -43,13 +59,22 @@ impl Settings {
         Self {
             sound: get("sound", default.sound),
             tutorial_done: get("tutorial_done", default.tutorial_done),
+            size_percent: value["size_percent"]
+                .as_u64()
+                .and_then(|size| u16::try_from(size).ok())
+                .filter(|size| SIZES.contains(size))
+                .unwrap_or(DEFAULT_SIZE),
         }
     }
 
     fn text(self) -> String {
         format!(
             "{:#}\n",
-            json!({ "sound": self.sound, "tutorial_done": self.tutorial_done })
+            json!({
+                "sound": self.sound,
+                "tutorial_done": self.tutorial_done,
+                "size_percent": self.size_percent,
+            })
         )
     }
 
@@ -84,10 +109,38 @@ mod tests {
         let s = Settings {
             sound: false,
             tutorial_done: true,
+            size_percent: 150,
         };
         assert_eq!(Settings::parse(&s.text()), s);
         for text in ["", "{", "[]", r#"{"sound": 3}"#] {
             assert_eq!(Settings::parse(text), Settings::default());
+        }
+    }
+
+    #[test]
+    fn size_shortcut_cycles_through_the_four_tray_choices() {
+        let mut settings = Settings::default();
+        for percent in [150, 200, 50, 100] {
+            settings.size_percent = settings.next_size();
+            assert_eq!(settings.size_percent, percent);
+        }
+    }
+
+    #[test]
+    fn old_settings_and_invalid_sizes_keep_the_original_scale() {
+        let original = Settings::parse(r#"{"sound":false,"tutorial_done":true}"#);
+        assert!(!original.sound && original.tutorial_done);
+        assert_eq!(original.zoom(), 1.);
+        for size in ["-10", "49", "135", "201", "65636", "null", "1.2", r#""90""#] {
+            let text = format!(r#"{{"sound":false,"tutorial_done":true,"size_percent":{size}}}"#);
+            assert_eq!(Settings::parse(&text), original);
+        }
+        for size_percent in SIZES {
+            let settings = Settings {
+                size_percent,
+                ..original
+            };
+            assert_eq!(Settings::parse(&settings.text()), settings);
         }
     }
 }

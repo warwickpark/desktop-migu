@@ -1,6 +1,6 @@
 //! Headless frame capture uses the application's actual wgpu render pipelines.
 use crate::{
-    render::{Drawing, Renderer, View, device},
+    render::{Drawing, Renderer, View, adapter},
     rig::Rig,
 };
 use anyhow::Result;
@@ -16,7 +16,8 @@ pub struct Camera {
 }
 impl Camera {
     pub fn new(r: &Rig, w: u32, h: u32, zoom: f32) -> Result<Self> {
-        let (_, d, q) = pollster::block_on(device(&Instance::default(), None))?;
+        let adapter = pollster::block_on(adapter(&Instance::default(), None))?;
+        let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
         let format = TextureFormat::Rgba8Unorm;
         let target = d.create_texture(&TextureDescriptor {
             label: None,

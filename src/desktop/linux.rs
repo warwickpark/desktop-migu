@@ -1,8 +1,8 @@
-//! X11 window ledges, kept deliberately separate from the Wayland backend.
-//! Wayland does not permit clients to enumerate arbitrary application windows,
-//! so a GNOME Shell extension answers in place of the X server there.
-use super::{WindowRect, WorkArea};
+//! Linux desktop backends. A GNOME Shell extension answers on Xwayland.
+use super::wayland;
+use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
+use std::rc::Rc;
 use std::{
     cell::RefCell,
     ffi::{CString, c_char, c_int, c_long, c_uchar, c_uint, c_ulong},
@@ -11,7 +11,7 @@ use std::{
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     monitor::MonitorHandle,
-    window::WindowAttributes,
+    window::{Window, WindowAttributes},
 };
 
 pub mod shell;
@@ -187,10 +187,15 @@ impl Connection {
         self.cardinals(window, property).contains(&state)
     }
 
-    fn visible_size(&self, window: Xid) -> Option<(i32, i32)> {
+    fn attributes(&self, window: Xid) -> Option<XWindowAttributes> {
         let mut attributes = unsafe { core::mem::zeroed::<XWindowAttributes>() };
         let found = unsafe { XGetWindowAttributes(self.0, window, &mut attributes) };
-        (found != 0 && attributes.map_state == IS_VIEWABLE && attributes.override_redirect == 0)
+        (found != 0).then_some(attributes)
+    }
+
+    fn visible_size(&self, window: Xid) -> Option<(i32, i32)> {
+        let attributes = self.attributes(window)?;
+        (attributes.map_state == IS_VIEWABLE && attributes.override_redirect == 0)
             .then_some((attributes.width, attributes.height))
     }
 
@@ -251,7 +256,60 @@ impl Drop for Connection {
     }
 }
 
-pub(super) fn available() -> bool {
+// Before Mesa 24.0.2, lavapipe always sent 24-bit XPutImage requests.
+// X11 rejects those with BadMatch on our 32-bit transparent window.
+fn needs_x11_gl(info: &wgpu::AdapterInfo) -> bool {
+    if info.backend != wgpu::Backend::Vulkan
+        || info.device_type != wgpu::DeviceType::Cpu
+        || info.driver != "llvmpipe"
+    {
+        return false;
+    }
+    let Some(version) = info.driver_info.strip_prefix("Mesa ") else {
+        return false;
+    };
+    let mut numbers = version.split(['.', '-', ' ']).map(str::parse::<u32>);
+    match (numbers.next(), numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => (major, minor, patch) < (24, 0, 2),
+        _ => false,
+    }
+}
+
+pub fn x11_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    adapter: wgpu::Adapter,
+) -> anyhow::Result<wgpu::Adapter> {
+    if !needs_x11_gl(&adapter.get_info()) {
+        return Ok(adapter);
+    }
+    instance
+        .enumerate_adapters(wgpu::Backends::GL)
+        .into_iter()
+        .find(|gl| gl.is_surface_supported(surface))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "X11 transparency needs Mesa EGL/OpenGL or Mesa 24.0.2+. Try --windowed"
+            )
+        })
+}
+
+// wgpu's GL backend only advertises Opaque, but Mesa EGL preserves the
+// alpha channel on an ARGB X11 visual. Never accept a 24-bit window here.
+pub fn x11_gl_alpha(window: &Window, adapter: &wgpu::Adapter) -> Option<wgpu::CompositeAlphaMode> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let info = adapter.get_info();
+    if info.backend != wgpu::Backend::Gl || !info.driver_info.contains("Mesa ") {
+        return None;
+    }
+    let RawWindowHandle::Xlib(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let attributes = with_connection(|c| c.attributes(handle.window))??;
+    (attributes.depth == 32).then_some(wgpu::CompositeAlphaMode::Opaque)
+}
+
+fn x11_available() -> bool {
     with_connection(|connection| {
         // A Wayland compositor always blends.
         if shell::get().is_some() {
@@ -263,12 +321,15 @@ pub(super) fn available() -> bool {
     .unwrap_or(false)
 }
 
-pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     let monitor_origin = monitor.position();
     let monitor_size = monitor.size();
     let fallback = WorkArea {
         origin: monitor_origin,
         size: monitor_size,
+        scale: monitor.scale_factor(),
+        screen_origin: monitor_origin,
+        screen_size: monitor_size,
     };
     (monitor_size.width > 0 && monitor_size.height > 0).then(|| {
         with_connection(|connection| {
@@ -311,6 +372,7 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 (Some(width), Some(height)) if width > 0 && height > 0 => WorkArea {
                     origin: PhysicalPosition::new(left, top),
                     size: PhysicalSize::new(width, height),
+                    ..fallback
                 },
                 _ => fallback,
             }
@@ -346,7 +408,7 @@ fn pointer() -> Option<(c_int, c_int, c_uint)> {
     .flatten()
 }
 
-pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
+fn x11_cursor(area: &WorkArea) -> Option<Vec2> {
     let (x, y, _) = pointer()?;
     Some(Vec2::new(
         (x - area.origin.x) as f32,
@@ -355,11 +417,11 @@ pub(super) fn cursor(area: &WorkArea) -> Option<Vec2> {
 }
 
 /// Whether the primary button is down, whichever window it went down in.
-pub(super) fn button() -> bool {
+fn x11_button() -> bool {
     pointer().is_some_and(|(_, _, mask)| mask & BUTTON1_MASK != 0)
 }
 
-pub(super) fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+fn x11_attributes(attributes: WindowAttributes) -> WindowAttributes {
     use winit::platform::x11::{WindowAttributesExtX11, WindowType};
     if shell::get().is_some() {
         // Keeps her out of the overview and the window switcher.
@@ -370,7 +432,7 @@ pub(super) fn attributes(attributes: WindowAttributes) -> WindowAttributes {
 
 /// Return mapped EWMH clients from front to back. Panels and dialogs remain in
 /// the list to mask hidden ledges, while only normal application windows host one.
-pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+fn x11_windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
     if let Some(shell) = shell::get() {
         return Some(on_area(area, shell.windows()?));
     }
@@ -413,13 +475,7 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
             else {
                 continue;
             };
-            if right <= 0.
-                || bottom <= 0.
-                || left >= area.size.width as f32
-                || top >= area.size.height as f32
-            {
-                continue;
-            }
+            // Keep off-screen frames so a supporting window can cross displays.
             let fullscreen = connection.state_has(window, states, fullscreen_state);
             let types = connection.cardinals(window, window_type);
             let platform = fullscreen || types.is_empty() || types.contains(&normal);
@@ -439,7 +495,6 @@ pub(super) fn windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
 
 /// Windows reported by the Shell, in the pixels of the work area.
 fn on_area(area: &WorkArea, frames: Vec<shell::Frame>) -> Vec<WindowRect> {
-    let (w, h) = (area.size.width as f32, area.size.height as f32);
     frames
         .into_iter()
         .map(|(id, x, y, width, height, fullscreen, platform)| {
@@ -454,8 +509,177 @@ fn on_area(area: &WorkArea, frames: Vec<shell::Frame>) -> Vec<WindowRect> {
                 platform,
             }
         })
-        .filter(|r| r.right > 0. && r.bottom > 0. && r.left < w && r.top < h)
         .collect()
+}
+
+/// The active Linux desktop backend.
+pub(super) enum State {
+    X11,
+    Wayland(Rc<RefCell<wayland::Layer>>),
+}
+
+/// Desktop mode is attempted on any native Wayland session (the layer shell
+/// or compositor connection decides whether it can start) and on X11 sessions
+/// with a compositing manager.
+pub(super) fn available() -> bool {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
+    {
+        return true;
+    }
+    x11_available()
+}
+
+/// Set for a process that replaced one whose monitor went away.
+const RETURNING: &str = "MIGU_RETURNING";
+
+/// Replace this process with a fresh one that waits for a monitor. Only
+/// returns when that fails.
+pub fn start_over() -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => return error.into(),
+    };
+    std::process::Command::new(program)
+        .args(std::env::args_os().skip(1).filter(|a| a != "--tutorial"))
+        .env(RETURNING, "1")
+        .exec()
+        .into()
+}
+
+fn open_layer() -> anyhow::Result<wayland::Layer> {
+    if std::env::var_os(RETURNING).is_none() {
+        return wayland::Layer::new();
+    }
+    // The remaining monitors settle first. With the lid closed there may be
+    // none for hours.
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        match wayland::Layer::new() {
+            Err(error) if error.is::<wayland::NoOutput>() => {}
+            result => return result,
+        }
+    }
+}
+
+pub(super) fn start() -> Option<State> {
+    // GNOME has no layer shell. She runs on Xwayland beside its extension.
+    if shell::get().is_some() {
+        return x11_available().then_some(State::X11);
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
+    {
+        let layer = match open_layer() {
+            Ok(layer) => layer,
+            Err(error) => {
+                eprintln!("Wayland desktop unavailable: {error}");
+                return None;
+            }
+        };
+        return Some(State::Wayland(Rc::new(RefCell::new(layer))));
+    }
+    Some(State::X11)
+}
+
+pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+    x11_work_area(monitor)
+}
+
+pub(super) fn cursor(state: &State, area: &WorkArea) -> Option<Vec2> {
+    match state {
+        State::X11 => x11_cursor(area),
+        State::Wayland(layer) => layer.borrow().cursor(),
+    }
+}
+
+pub(super) fn button(state: &State) -> bool {
+    match state {
+        State::X11 => x11_button(),
+        State::Wayland(layer) => layer.borrow().button(),
+    }
+}
+
+pub(super) fn windows(state: &State, area: &WorkArea) -> Option<Vec<WindowRect>> {
+    match state {
+        State::X11 => x11_windows(area),
+        State::Wayland(layer) => layer.borrow_mut().windows(),
+    }
+}
+
+pub(super) fn attributes(attributes: WindowAttributes) -> WindowAttributes {
+    x11_attributes(attributes)
+}
+
+pub(super) fn poll(state: &mut State) -> Vec<Event> {
+    match state {
+        State::X11 => Vec::new(),
+        State::Wayland(layer) => layer.borrow_mut().poll(),
+    }
+}
+
+pub(super) fn current(state: &State) -> Option<(PhysicalSize<u32>, f64)> {
+    match state {
+        State::X11 => None,
+        State::Wayland(layer) => {
+            let layer = layer.borrow();
+            let (width, height) = layer.physical_size();
+            Some((PhysicalSize::new(width, height), layer.dpi()))
+        }
+    }
+}
+
+pub(super) fn set_pointer_region(state: &mut State, rects: Option<&[(f32, f32, f32, f32)]>) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().set_pointer_region(rects);
+    }
+}
+
+pub(super) fn watches_lesson(state: &State) -> bool {
+    matches!(state, State::X11)
+}
+
+pub(super) fn uses_window(state: &State) -> bool {
+    matches!(state, State::X11)
+}
+
+pub(super) fn layer(state: &State) -> Option<Rc<RefCell<wayland::Layer>>> {
+    match state {
+        State::X11 => None,
+        State::Wayland(layer) => Some(Rc::clone(layer)),
+    }
+}
+
+pub(super) fn begin_handover(state: &State) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().begin_handover();
+    }
+}
+
+pub(super) fn end_handover(state: &State) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().end_handover();
+    }
+}
+
+pub(super) fn set_cursor_override(state: &State, pos: Vec2) {
+    if let State::Wayland(layer) = state {
+        layer.borrow_mut().set_cursor_override(Some(pos));
+    }
+}
+
+/// Whether reading the windows only looks at what the compositor last sent.
+pub(super) fn reports_windows(state: &State) -> bool {
+    match state {
+        State::X11 => false,
+        State::Wayland(layer) => layer.borrow().reports_windows(),
+    }
+}
+
+pub(super) fn has_global_cursor(state: &State) -> bool {
+    match state {
+        State::X11 => true,
+        State::Wayland(layer) => layer.borrow().has_global_cursor(),
+    }
 }
 
 #[cfg(test)]
@@ -467,6 +691,9 @@ mod tests {
         let area = WorkArea {
             origin: PhysicalPosition::new(0, 32),
             size: PhysicalSize::new(1920, 1048),
+            scale: 1.,
+            screen_origin: PhysicalPosition::new(0, 0),
+            screen_size: PhysicalSize::new(1920, 1080),
         };
         let rects = on_area(
             &area,
@@ -476,9 +703,38 @@ mod tests {
                 (9, 0, 0, 1920, 1080, true, true),
             ],
         );
-        assert_eq!(rects.iter().map(|r| r.id).collect::<Vec<_>>(), [7, 9]);
+        assert_eq!(rects.iter().map(|r| r.id).collect::<Vec<_>>(), [7, 8, 9]);
         let r = rects[0];
         assert_eq!((r.left, r.top, r.right, r.bottom), (100., 200., 900., 800.));
-        assert!(rects[1].fullscreen && rects[1].top == -32.);
+        assert!(rects[2].fullscreen && rects[2].top == -32.);
+    }
+
+    #[test]
+    fn only_old_lavapipe_needs_the_x11_workaround() {
+        let mut info = wgpu::AdapterInfo {
+            name: "llvmpipe (LLVM 15.0.7, 256 bits)".into(),
+            vendor: 0x10005,
+            device: 0,
+            device_type: wgpu::DeviceType::Cpu,
+            driver: "llvmpipe".into(),
+            driver_info: "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)".into(),
+            backend: wgpu::Backend::Vulkan,
+        };
+        assert!(needs_x11_gl(&info));
+        for version in ["Mesa 24.0.1", "Mesa 22.3.6"] {
+            info.driver_info = version.into();
+            assert!(needs_x11_gl(&info));
+        }
+        for version in ["Mesa 24.0.2", "Mesa 25.2.8", "Mesa unknown", ""] {
+            info.driver_info = version.into();
+            assert!(!needs_x11_gl(&info));
+        }
+        info.driver_info = "Mesa 23.2.1".into();
+        info.backend = wgpu::Backend::Gl;
+        assert!(!needs_x11_gl(&info));
+        info.backend = wgpu::Backend::Vulkan;
+        info.device_type = wgpu::DeviceType::IntegratedGpu;
+        info.driver = "Intel open-source Mesa driver".into();
+        assert!(!needs_x11_gl(&info));
     }
 }

@@ -121,7 +121,7 @@ h2 { font-size: 27px; }
 .close { flex: none; width: 44px; height: 44px; margin-right: -10px; padding: 9px; border: 0; border-radius: 10px; background: none; }
 .close svg { display: block; fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
 .close:hover, .steps button:hover, .tabs button:hover, .pause:hover { background: var(--pale); }
-.tabs { display: flex; gap: 8px; margin: 14px 0; }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
 .tabs button { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 16px 4px 12px; border: var(--line) solid var(--ink); border-radius: 12px; background: #fff; font-size: 17px; }
 .tabs .logo { width: 21px; }
 .tabs [aria-pressed="true"], .tabs [aria-pressed="true"]:hover { background: var(--ink); color: #fff; }
@@ -130,11 +130,14 @@ h2 { font-size: 27px; }
 .pause { display: flex; align-items: center; gap: 6px; min-height: 44px; margin: 4px 0 -8px -8px; padding: 4px 12px 4px 8px; border: 0; border-radius: 10px; background: none; }
 .pause svg { width: 22px; fill: var(--ink); }
 .steps { display: grid; gap: 4px; align-content: start; padding: 0; list-style: none; }
-.steps button { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; width: 100%; padding: 9px 12px 9px 9px; border: var(--line) solid transparent; border-radius: 12px; background: none; text-align: left; }
+.steps button, .linux-steps li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; width: 100%; padding: 9px 12px 9px 9px; border: var(--line) solid transparent; border-radius: 12px; background: none; text-align: left; }
 .steps i { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; background: var(--pale); font: 700 17px/1 var(--round); }
 .steps span { padding-top: 3px; }
 .steps [aria-current] { border-color: var(--ink); background: var(--pale); }
 .steps [aria-current] i { background: var(--ink); color: #fff; }
+dialog:has(.linux-steps:not([hidden])) { max-width: 760px; }
+.linux-steps li { background: var(--pale); overflow-wrap: anywhere; }
+.linux-steps code { padding: 1px 5px; border-radius: 4px; background: #fff; font: 0.92em ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* The drawn desktops the guide is played on: 800 by 500 points, scaled to the
    film by guide.js. Sizes are the ones the two systems use. */

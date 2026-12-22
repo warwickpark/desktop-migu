@@ -407,6 +407,18 @@ async function play(from, frozen) {
 function choose(name, frozen) {
   system = name;
   for (const tab of $("tabs").children) tab.setAttribute("aria-pressed", tab.dataset.system === name);
+  $("signing-note").hidden = name === "linux";
+  $("lesson").hidden = name === "linux";
+  $("linux-steps").hidden = name !== "linux";
+  if (name === "linux") {
+    shot = {};
+    $("linux-steps").replaceChildren(...say.linuxSteps.map((text, i) => {
+      const item = document.createElement("li");
+      item.innerHTML = `<i>${i + 1}</i><span>${text}</span>`;
+      return item;
+    }));
+    return;
+  }
   set.innerHTML = desks[name](os[name]);
   set.className = `set ${name}`;
   $("steps").replaceChildren(...say[`${name}Steps`].map((text, i) => {
