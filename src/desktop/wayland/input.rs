@@ -3,9 +3,9 @@
 //! touchpads; keyboard event data is never read.
 use glam::Vec2;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Read},
+    io::{self, ErrorKind, Read},
     os::fd::AsRawFd,
     os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -132,10 +132,11 @@ struct Device {
     identity: DeviceIdentity,
     pending: Vec<u8>,
     kind: Kind,
+    companion: bool,
     touchpad: Touchpad,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct DeviceIdentity {
     dev: u64,
     ino: u64,
@@ -144,6 +145,9 @@ struct DeviceIdentity {
 
 pub struct PointerInput {
     devices: BTreeMap<PathBuf, Device>,
+    // Readable event nodes that are not pointers. Reopening every keyboard or
+    // sensor node each rescan would take a kernel evdev open/close cycle each.
+    ignored: BTreeMap<PathBuf, DeviceIdentity>,
     next_scan: Instant,
     blocked: bool,
 }
@@ -153,6 +157,7 @@ impl PointerInput {
         let now = Instant::now();
         let mut input = Self {
             devices: BTreeMap::new(),
+            ignored: BTreeMap::new(),
             next_scan: now,
             blocked: false,
         };
@@ -189,61 +194,74 @@ impl PointerInput {
     }
 
     fn scan(&mut self) {
-        self.refresh(event_paths(), |path| {
-            let file = open_event(path)?;
-            let Some(identity) = device_identity(&file) else {
-                return Ok(None);
-            };
-            Ok(classify(&file).map(|kind| Device {
-                file,
-                identity,
-                pending: Vec::new(),
-                kind,
-                touchpad: Touchpad::default(),
-            }))
-        });
-        self.drop_companion_mouse();
+        self.refresh(event_paths(), path_identity, path_readable, open_device);
+        self.mark_companions(physical_id);
     }
 
     fn refresh(
         &mut self,
         paths: Vec<PathBuf>,
-        open: impl Fn(&Path) -> std::io::Result<Option<Device>>,
+        identity: impl Fn(&Path) -> Option<DeviceIdentity>,
+        readable: impl Fn(&Path) -> io::Result<()>,
+        open: impl Fn(&Path) -> io::Result<Option<Device>>,
     ) {
         let mut denied = false;
-        let mut devices = BTreeMap::new();
-        // Re-open every node, including known ones. Revoking a uaccess ACL
-        // does not invalidate a descriptor that was opened earlier.
+        let present: BTreeSet<PathBuf> = paths.iter().cloned().collect();
+        self.devices.retain(|path, _| present.contains(path));
+        self.ignored.retain(|path, _| present.contains(path));
         for path in paths {
+            let Some(id) = identity(&path) else {
+                self.devices.remove(&path);
+                self.ignored.remove(&path);
+                continue;
+            };
+            if self.devices.get(&path).is_some_and(|d| d.identity == id) {
+                let access = readable(&path);
+                if access.is_ok() {
+                    continue;
+                }
+                self.devices.remove(&path);
+                if matches!(access, Err(error) if error.kind() == ErrorKind::PermissionDenied) {
+                    denied = true;
+                    continue;
+                }
+            } else {
+                self.devices.remove(&path);
+            }
+            if self.ignored.get(&path) == Some(&id) {
+                continue;
+            }
+            self.ignored.remove(&path);
+            // Only open new, replaced, or previously denied nodes. Opening
+            // and releasing an evdev node can stall for milliseconds, so
+            // unchanged nodes stay open across rescans.
             match open(&path) {
                 Ok(Some(fresh)) => {
-                    let keep = self
-                        .devices
-                        .remove(&path)
-                        .filter(|d| d.kind == fresh.kind && d.identity == fresh.identity);
-                    devices.insert(path, keep.unwrap_or(fresh));
+                    self.devices.insert(path, fresh);
+                }
+                Ok(None) => {
+                    self.ignored.insert(path, id);
                 }
                 Err(error) if error.kind() == ErrorKind::PermissionDenied => denied = true,
-                _ => {}
+                Err(_) => {}
             }
         }
-        self.devices = devices;
         self.blocked = self.devices.is_empty() && denied;
     }
 
     // Names are often generic. Only deduplicate nodes with a shared physical
     // identity, and only if one of those nodes really is a touchpad.
-    fn drop_companion_mouse(&mut self) {
+    fn mark_companions(&mut self, physical_id: impl Fn(&Path) -> Option<(String, String)>) {
         let pads: Vec<_> = self
             .devices
             .iter()
             .filter(|(_, d)| d.kind == Kind::Touchpad)
             .filter_map(|(path, _)| physical_id(path))
             .collect();
-        if !pads.is_empty() {
-            self.devices.retain(|path, d| {
-                d.kind != Kind::Relative || physical_id(path).is_none_or(|id| !pads.contains(&id))
-            });
+        for (path, device) in &mut self.devices {
+            device.companion = device.kind == Kind::Relative
+                && !pads.is_empty()
+                && physical_id(path).is_some_and(|id| pads.contains(&id));
         }
     }
 
@@ -280,10 +298,12 @@ impl PointerInput {
                 }
             }
             let motion = parse_events(&mut device.pending, device.kind, &mut device.touchpad);
-            // Duplicate touchpad companions were removed during scanning.
-            // Remaining devices describe independent physical motion and
-            // therefore need to be accumulated just like the desktop cursor.
-            delta += motion;
+            // Drain companions without double-counting their motion. Keeping
+            // them open avoids reopening them on every rescan and lets them
+            // take over without replaying old events if the touchpad goes away.
+            if !device.companion {
+                delta += motion;
+            }
             if closed {
                 remove.push(path.clone());
             }
@@ -308,11 +328,24 @@ fn event_paths() -> Vec<PathBuf> {
     paths
 }
 
-fn open_event(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new()
+fn open_device(path: &Path) -> io::Result<Option<Device>> {
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
+        .open(path)?;
+    // Recheck the opened file in case the path changed during the scan.
+    let Some(identity) = DeviceIdentity::from_metadata(&file.metadata()?) else {
+        return Ok(None);
+    };
+    // Only cache confirmed non-pointers. A failed query must be retried.
+    Ok(classify(&file)?.map(|kind| Device {
+        file,
+        identity,
+        pending: Vec::new(),
+        kind,
+        companion: false,
+        touchpad: Touchpad::default(),
+    }))
 }
 
 fn physical_id(path: &Path) -> Option<(String, String)> {
@@ -328,70 +361,74 @@ fn physical_id(path: &Path) -> Option<(String, String)> {
     (!phys.is_empty() || !uniq.is_empty()).then_some((phys, uniq))
 }
 
-fn classify(file: &File) -> Option<Kind> {
-    // Only kernel evdev character devices may be read. This is intentionally
-    // fail-closed: a FIFO, regular file, or a replaced event-node path never
-    // becomes a source of input data.
-    if !file.metadata().ok()?.file_type().is_char_device() {
-        return None;
-    }
+fn classify(file: &File) -> io::Result<Option<Kind>> {
     let mut types = [0u8; 8];
-    if !query(file, eviocgbit(0, types.len()), &mut types) {
-        return None;
-    }
+    query(file, eviocgbit(0, types.len()), &mut types)?;
     let mut keys = [0u8; 48];
-    if bit(&types, EV_KEY as u32)
-        && (!query(file, eviocgbit(EV_KEY, keys.len()), &mut keys) || has_keyboard_keys(&keys))
-    {
-        return None;
+    if bit(&types, EV_KEY as u32) {
+        query(file, eviocgbit(EV_KEY, keys.len()), &mut keys)?;
+        if has_keyboard_keys(&keys) {
+            return Ok(None);
+        }
     }
     if bit(&types, EV_REL as u32) {
         let mut rel = [0u8; 8];
-        if query(file, eviocgbit(EV_REL, rel.len()), &mut rel)
-            && bit(&rel, REL_X as u32)
-            && bit(&rel, REL_Y as u32)
-        {
-            return Some(Kind::Relative);
+        query(file, eviocgbit(EV_REL, rel.len()), &mut rel)?;
+        if bit(&rel, REL_X as u32) && bit(&rel, REL_Y as u32) {
+            return Ok(Some(Kind::Relative));
         }
     }
     if bit(&types, EV_ABS as u32) {
         let mut props = [0u8; 4];
-        if !query(file, eviocgprop(props.len()), &mut props) {
-            return None;
-        }
+        query(file, eviocgprop(props.len()), &mut props)?;
         if !bit(&props, INPUT_PROP_POINTER) || bit(&props, INPUT_PROP_DIRECT) {
-            return None;
+            return Ok(None);
         }
         let mut abs = [0u8; 8];
-        if !query(file, eviocgbit(EV_ABS, abs.len()), &mut abs) {
-            return None;
-        }
+        query(file, eviocgbit(EV_ABS, abs.len()), &mut abs)?;
         let single = bit(&abs, ABS_X as u32) && bit(&abs, ABS_Y as u32);
         let multitouch = bit(&abs, ABS_MT_POSITION_X as u32) && bit(&abs, ABS_MT_POSITION_Y as u32);
         if !(single || multitouch) {
-            return None;
+            return Ok(None);
         }
         if !bit(&types, EV_KEY as u32) {
-            return None;
+            return Ok(None);
         }
         if !bit(&keys, BTN_TOOL_FINGER as u32) && !bit(&keys, BTN_TOUCH as u32) {
-            return None;
+            return Ok(None);
         }
-        return Some(Kind::Touchpad);
+        return Ok(Some(Kind::Touchpad));
     }
-    None
+    Ok(None)
 }
 
-fn device_identity(file: &File) -> Option<DeviceIdentity> {
-    let metadata = file.metadata().ok()?;
-    metadata
-        .file_type()
-        .is_char_device()
-        .then_some(DeviceIdentity {
+impl DeviceIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
+        metadata.file_type().is_char_device().then_some(Self {
             dev: metadata.dev(),
             ino: metadata.ino(),
             rdev: metadata.rdev(),
         })
+    }
+}
+
+fn path_identity(path: &Path) -> Option<DeviceIdentity> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    DeviceIdentity::from_metadata(&metadata)
+}
+
+/// Check read access without opening the device. Reopening every event node
+/// just to notice a revoked ACL would pay the kernel's evdev open/close cost.
+fn path_readable(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
+    // SAFETY: `path` is a valid NUL-terminated path string.
+    if unsafe { libc::access(path.as_ptr(), libc::R_OK) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 const fn ioc_read(nr: u32, len: usize) -> libc::c_ulong {
@@ -406,8 +443,11 @@ const fn eviocgprop(len: usize) -> libc::c_ulong {
     ioc_read(0x09, len)
 }
 
-fn query(file: &File, request: libc::c_ulong, buffer: &mut [u8]) -> bool {
-    unsafe { libc::ioctl(file.as_raw_fd(), request, buffer.as_mut_ptr()) >= 0 }
+fn query(file: &File, request: libc::c_ulong, buffer: &mut [u8]) -> io::Result<()> {
+    if unsafe { libc::ioctl(file.as_raw_fd(), request, buffer.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn bit(buffer: &[u8], index: u32) -> bool {
@@ -473,18 +513,15 @@ pub fn diagnose() -> String {
             fs::read_to_string(Path::new("/sys/class/input").join(name).join("device/name"))
                 .map(|name| name.trim().to_string())
                 .unwrap_or_else(|_| "unknown device".to_string());
-        let status = match open_event(path) {
-            Ok(file) => match classify(&file) {
-                Some(Kind::Relative) => {
-                    readable_pointer = true;
-                    "readable mouse or pointing stick"
+        let status = match open_device(path) {
+            Ok(Some(device)) => {
+                readable_pointer = true;
+                match device.kind {
+                    Kind::Relative => "readable mouse or pointing stick",
+                    Kind::Touchpad => "readable touchpad",
                 }
-                Some(Kind::Touchpad) => {
-                    readable_pointer = true;
-                    "readable touchpad"
-                }
-                None => continue,
-            },
+            }
+            Ok(None) => continue,
             Err(error) if error.kind() == ErrorKind::PermissionDenied => "no read access",
             Err(_) => continue,
         };
@@ -659,41 +696,187 @@ mod tests {
 
     #[test]
     fn refuses_non_evdev_files_before_reading_them() {
-        let file = File::open(file!()).unwrap();
-        assert_eq!(classify(&file), None);
-        assert!(device_identity(&file).is_none());
+        assert!(open_device(Path::new(file!())).unwrap().is_none());
+    }
+
+    fn identity(ino: u64) -> DeviceIdentity {
+        DeviceIdentity {
+            dev: 1,
+            ino,
+            rdev: ino,
+        }
     }
 
     fn device(ino: u64) -> Device {
         Device {
             file: File::open("/dev/null").unwrap(),
-            identity: DeviceIdentity {
-                dev: 1,
-                ino,
-                rdev: ino,
-            },
+            identity: identity(ino),
             kind: Kind::Relative,
+            companion: false,
             touchpad: Touchpad::default(),
             pending: Vec::new(),
         }
     }
 
-    #[test]
-    fn rescans_preserve_motion_only_while_the_same_node_remains_readable() {
-        let path = PathBuf::from("event0");
-        let mut input = PointerInput {
+    fn input() -> PointerInput {
+        PointerInput {
             devices: BTreeMap::new(),
+            ignored: BTreeMap::new(),
             next_scan: Instant::now() + RESCAN,
             blocked: false,
-        };
-        input.refresh(vec![path.clone()], |_| Ok(Some(device(1))));
+        }
+    }
+
+    #[test]
+    fn rescans_preserve_motion_only_while_the_same_node_remains_readable() {
+        use std::cell::Cell;
+        let path = PathBuf::from("event0");
+        let mut input = input();
+        let opened = Cell::new(0);
+        input.refresh(
+            vec![path.clone()],
+            |_| Some(identity(1)),
+            |_| Ok(()),
+            |_| {
+                opened.set(opened.get() + 1);
+                Ok(Some(device(1)))
+            },
+        );
         input.devices.get_mut(&path).unwrap().pending.push(42);
-        input.refresh(vec![path.clone()], |_| Ok(Some(device(1))));
+        input.refresh(
+            vec![path.clone()],
+            |_| Some(identity(1)),
+            |_| Ok(()),
+            |_| {
+                opened.set(opened.get() + 1);
+                Ok(Some(device(1)))
+            },
+        );
         assert_eq!(input.devices[&path].pending, [42]);
-        input.refresh(vec![path.clone()], |_| Ok(Some(device(2))));
+        assert_eq!(opened.get(), 1, "unchanged node stays open");
+        input.refresh(
+            vec![path.clone()],
+            |_| Some(identity(2)),
+            |_| Ok(()),
+            |_| {
+                opened.set(opened.get() + 1);
+                Ok(Some(device(2)))
+            },
+        );
         assert!(input.devices[&path].pending.is_empty());
-        input.refresh(vec![path], |_| Err(ErrorKind::PermissionDenied.into()));
+        assert_eq!(opened.get(), 2);
+        input.refresh(
+            vec![path],
+            |_| Some(identity(2)),
+            |_| Err(ErrorKind::PermissionDenied.into()),
+            |_| {
+                opened.set(opened.get() + 1);
+                Ok(Some(device(2)))
+            },
+        );
         assert!(!input.active() && input.blocked());
+        assert_eq!(opened.get(), 2, "revoked node is dropped without reopening");
+    }
+
+    #[test]
+    fn a_failed_capability_query_does_not_blacklist_a_pointer() {
+        let path = PathBuf::from("event0");
+        let mut input = input();
+        // /dev/null is a character device, but rejects evdev queries.
+        input.refresh(
+            vec![path.clone()],
+            |_| Some(identity(1)),
+            |_| Ok(()),
+            |_| open_device(Path::new("/dev/null")),
+        );
+        assert!(!input.active());
+        input.refresh(
+            vec![path],
+            |_| Some(identity(1)),
+            |_| Ok(()),
+            |_| Ok(Some(device(1))),
+        );
+        assert!(input.active(), "the same device should be retried");
+    }
+
+    #[test]
+    fn rescans_do_not_reopen_rejected_event_nodes() {
+        use std::cell::Cell;
+        let path = PathBuf::from("event0");
+        let mut input = input();
+        let opened = Cell::new(0);
+        for _ in 0..3 {
+            input.refresh(
+                vec![path.clone()],
+                |_| Some(identity(1)),
+                |_| Ok(()),
+                |_| {
+                    opened.set(opened.get() + 1);
+                    Ok(None)
+                },
+            );
+        }
+        assert_eq!(opened.get(), 1, "keyboard/sensor nodes are opened once");
+        assert_eq!(input.ignored.get(&path), Some(&identity(1)));
+        assert!(!input.active() && !input.blocked());
+        input.refresh(
+            vec![path.clone()],
+            |_| Some(identity(2)),
+            |_| Ok(()),
+            |_| {
+                opened.set(opened.get() + 1);
+                Ok(None)
+            },
+        );
+        assert_eq!(opened.get(), 2, "replaced node is opened again");
+        input.refresh(
+            vec![path.clone()],
+            |_| Some(identity(3)),
+            |_| Ok(()),
+            |_| {
+                opened.set(opened.get() + 1);
+                Ok(Some(device(3)))
+            },
+        );
+        assert!(input.devices.contains_key(&path) && !input.ignored.contains_key(&path));
+        assert_eq!(opened.get(), 3, "a replaced pointer node is picked up");
+    }
+
+    #[test]
+    fn companion_stays_open_and_only_contributes_when_the_touchpad_is_gone() {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let mut input = input();
+        let pad = PathBuf::from("event0");
+        let mouse = PathBuf::from("event1");
+        let mut touchpad = device(1);
+        touchpad.kind = Kind::Touchpad;
+        let mut companion = device(2);
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        companion.file = File::from(OwnedFd::from(reader));
+        push(&mut companion.pending, EV_REL, REL_X, 12);
+        input.devices.insert(pad, touchpad);
+        input.devices.insert(mouse.clone(), companion);
+        let same_pad = |_: &Path| Some(("pad".to_string(), String::new()));
+        input.mark_companions(same_pad);
+        let now = Instant::now();
+        assert_eq!(input.poll(now), Vec2::ZERO);
+
+        // The simulated touchpad reached EOF. Its companion is now independent.
+        input.refresh(
+            vec![mouse.clone()],
+            |_| Some(identity(2)),
+            |_| Ok(()),
+            |_| panic!("the companion should still be open"),
+        );
+        input.mark_companions(same_pad);
+        push(
+            &mut input.devices.get_mut(&mouse).unwrap().pending,
+            EV_REL,
+            REL_X,
+            7,
+        );
+        assert_eq!(input.poll(now), Vec2::new(7., 0.));
     }
 
     #[test]
@@ -705,6 +888,7 @@ mod tests {
         let now = Instant::now();
         let mut input = PointerInput {
             devices: BTreeMap::from([("event0".into(), a), ("event1".into(), b)]),
+            ignored: BTreeMap::new(),
             next_scan: now + RESCAN,
             blocked: false,
         };

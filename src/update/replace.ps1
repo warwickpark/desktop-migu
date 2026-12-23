@@ -26,6 +26,8 @@ try {
 try {
     [IO.File]::Delete($backup)
     [IO.File]::Delete($source)
+    [IO.File]::Delete([IO.Path]::Combine($folder, 'release.sig'))
+    [IO.File]::Delete([IO.Path]::Combine($folder, 'allowed_signers'))
     [IO.Directory]::Delete($folder)
 } catch {
     # Neither a cleanup error nor a locked file should launch the app twice.

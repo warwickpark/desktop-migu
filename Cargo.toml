@@ -1,6 +1,6 @@
 [package]
 name = "migu"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "An interactive 3D desktop pet built with Rust and wgpu"
 license = "MIT"

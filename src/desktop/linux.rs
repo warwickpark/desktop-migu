@@ -595,6 +595,10 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     x11_work_area(monitor)
 }
 
+pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
+    monitor.name()
+}
+
 pub(super) fn cursor(state: &State, area: &WorkArea) -> Option<Vec2> {
     match state {
         State::X11 => x11_cursor(area),

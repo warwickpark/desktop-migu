@@ -107,7 +107,7 @@ The menu offers **Open Download Page** if the installed app lacks the publisherâ
 | Cheer her up | Move the cursor back and forth in short strokes over her head. |
 | Mute or quit | Turn off **Settings â†’ Sound effects** or choose **Quit Migu**. |
 
-On macOS, Windows and X11, Migu starts on your primary monitor. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display.
+On macOS, Windows and X11, Migu starts on the monitor you last carried her to, or on your primary monitor if that one is disconnected. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display.
 
 All the Migus share a single tray icon, size and sound settings. Quit and reopen the app to start with one Migu at your last chosen size. The tutorial uses the default size so the instructions stay visible. In windowed mode, press `S` to cycle through the four sizes.
 

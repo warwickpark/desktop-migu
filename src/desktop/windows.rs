@@ -174,6 +174,12 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     })
 }
 
+pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
+    // winit panics when asked for the name of a disconnected monitor.
+    work_area(monitor)?;
+    monitor.name()
+}
+
 pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     let mut point = Point { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(Vec2::new(
