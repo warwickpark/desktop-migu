@@ -202,24 +202,19 @@ fn exchange(a: &Path, b: &Path) -> Result<()> {
 }
 
 #[cfg(unix)]
-pub struct Restart(Prepared);
-
-#[cfg(unix)]
-impl Prepared {
-    pub(super) fn activate(self, _count: usize) -> Result<Restart> {
-        exchange(&self.candidate, &self.target)?;
-        Ok(Restart(self))
-    }
+pub struct Restart {
+    replacement: Prepared,
+    command: std::process::Command,
 }
 
 #[cfg(unix)]
-impl Restart {
-    pub fn launch(self, count: usize) -> Result<()> {
-        let replacement = self.0;
+impl Prepared {
+    pub(super) fn activate(self, count: usize) -> Result<Restart> {
+        // Capture the group before shutdown can remove any of its windows.
         #[cfg(target_os = "macos")]
-        let exe = replacement.target.join(BINARY);
+        let exe = self.target.join(BINARY);
         #[cfg(not(target_os = "macos"))]
-        let exe = replacement.target.clone();
+        let exe = &self.target;
         let mut command = std::process::Command::new(exe);
         command
             .env(COUNT, count.to_string())
@@ -227,6 +222,21 @@ impl Restart {
         if env::args_os().any(|arg| arg == "--windowed") {
             command.arg("--windowed");
         }
+        exchange(&self.candidate, &self.target)?;
+        Ok(Restart {
+            replacement: self,
+            command,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Restart {
+    pub fn launch(self) -> Result<()> {
+        let Self {
+            replacement,
+            mut command,
+        } = self;
         if let Err(error) = command.spawn() {
             if let Err(rollback) = exchange(&replacement.candidate, &replacement.target) {
                 // Preserve the backup for recovery even if its parent was moved.
@@ -285,7 +295,7 @@ impl Prepared {
 
 #[cfg(windows)]
 impl Restart {
-    pub fn launch(self, _: usize) -> Result<()> {
+    pub fn launch(self) -> Result<()> {
         Ok(())
     }
 }
@@ -319,6 +329,20 @@ mod tests {
     }
 
     #[test]
+    fn restart_remembers_the_group_at_update_time() {
+        use crate::update::{Completed, Updates};
+        for count in [1, 2, 3] {
+            let (_root, prepared) = fixture();
+            fs::write(&prepared.candidate, "replacement").unwrap();
+            let mut updates = Updates::default();
+            assert!(updates.complete(Ok(Completed::Downloaded(prepared)), count));
+            let restart = updates.restart.unwrap();
+            let actual = restart.command.get_envs().find(|(key, _)| *key == COUNT);
+            assert_eq!(actual.unwrap().1.unwrap(), count.to_string().as_str());
+        }
+    }
+
+    #[test]
     fn an_unlaunchable_replacement_restores_the_original_path() {
         let (_root, prepared) = fixture();
         let target = prepared.target.clone();
@@ -326,7 +350,7 @@ mod tests {
         fs::write(&prepared.candidate, "not an executable").unwrap();
         let restart = prepared.activate(2).unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "not an executable");
-        assert!(restart.launch(2).is_err());
+        assert!(restart.launch().is_err());
         assert_eq!(fs::read_to_string(target).unwrap(), "original");
         assert!(!staging.exists());
     }

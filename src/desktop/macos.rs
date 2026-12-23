@@ -71,6 +71,9 @@ struct CGRect {
     size: CGSize,
 }
 
+#[repr(C)]
+struct CFUUIDBytes([u8; 16]);
+
 const ON_SCREEN: u32 = 1;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
 const SINT64: i32 = 4;
@@ -95,6 +98,12 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, number_type: i32, value: *mut c_void) -> bool;
     fn CFRelease(object: CFTypeRef);
+    fn CFUUIDGetUUIDBytes(uuid: CFTypeRef) -> CFUUIDBytes;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> CFTypeRef;
 }
 
 unsafe fn integer(dict: CFTypeRef, key: CFTypeRef) -> Option<i64> {
@@ -263,6 +272,21 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
         .into_iter()
         .find(|s| Retained::as_ptr(s).cast::<c_void>() == target)?;
     Some(work_area_for_screen(&screen, main_top))
+}
+
+/// The same after a restart, unlike the name or number of a display.
+pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
+    // SAFETY: a null result means the display is gone. Otherwise this owns
+    // the UUID until the release, after its bytes were copied.
+    unsafe {
+        let uuid = CGDisplayCreateUUIDFromDisplayID(monitor.native_id());
+        if uuid.is_null() {
+            return None;
+        }
+        let bytes = CFUUIDGetUUIDBytes(uuid);
+        CFRelease(uuid);
+        Some(format!("{:032x}", u128::from_be_bytes(bytes.0)))
+    }
 }
 
 pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {

@@ -138,6 +138,76 @@ fn keep_active<M: PartialEq>(
     }
 }
 
+// A lost monitor can stay listed for a moment after its windows have moved.
+// Wait this long before treating a crossing as a choice worth remembering.
+const SETTLE: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct Crossing<M> {
+    from: M,
+    to: M,
+    settled: Instant,
+    dragged: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum DisplayUse {
+    Add,
+    Save(Instant),
+    Quit(Instant),
+}
+
+// Once an endpoint disappears, a reconnect must not revive the move.
+fn cancel_disconnected<M: PartialEq>(pending: &mut Option<Crossing<M>>, screens: &[(M, WorkArea)]) {
+    let connected = |m: &M| screens.iter().any(|(screen, _)| screen == m);
+    pending.take_if(|c| !connected(&c.from) || !connected(&c.to));
+}
+
+fn latest_display<'a, M: Clone + PartialEq + 'a>(
+    moves: impl Iterator<Item = &'a mut Option<Crossing<M>>>,
+    usage: DisplayUse,
+    monitors: impl FnOnce() -> Vec<M>,
+) -> Option<M> {
+    // Only enumerate on demand. The cached layout may be a second old at exit.
+    let live = std::cell::LazyCell::new(monitors);
+    moves
+        .filter_map(|pending| {
+            let c = pending.as_ref()?;
+            let ready = match usage {
+                DisplayUse::Add => true,
+                DisplayUse::Save(now) => now >= c.settled,
+                // A window or cursor can jump during an unplug. Only a direct
+                // drag can be trusted before the layout settles.
+                DisplayUse::Quit(now) => c.dragged || now >= c.settled,
+            };
+            if !ready {
+                return None;
+            }
+            if !live.contains(&c.from) || !live.contains(&c.to) {
+                *pending = None;
+                return None;
+            }
+            // A new pet follows right away without consuming the pending move.
+            match usage {
+                DisplayUse::Add => pending.clone(),
+                _ => pending.take(),
+            }
+        })
+        .max_by_key(|c| c.settled)
+        .map(|c| c.to)
+}
+
+pub fn carried_to<'a>(
+    el: &ActiveEventLoop,
+    desktops: impl Iterator<Item = &'a mut Desktop>,
+    usage: DisplayUse,
+) -> Option<String> {
+    let monitor = latest_display(desktops.map(|d| &mut d.crossing), usage, || {
+        el.available_monitors().collect()
+    })?;
+    platform::display_id(&monitor)
+}
+
 pub struct Desktop {
     state: platform::State,
     // Native overlays follow the first screen. Wayland owns its output.
@@ -145,6 +215,7 @@ pub struct Desktop {
     next_layout: Instant,
     next_windows: Instant,
     windows: Vec<WindowRect>,
+    crossing: Option<Crossing<MonitorHandle>>,
     pub fullscreen: bool,
     interactive: bool,
     pub pressed: bool,
@@ -205,7 +276,8 @@ pub fn between(window: &Window, to: Vec2, gap: f32) -> Vec<(Vec2, f32)> {
 }
 
 impl Desktop {
-    pub fn new(el: &ActiveEventLoop) -> Option<Self> {
+    /// Starts on the monitor named `last`, or the primary one without it.
+    pub fn new(el: &ActiveEventLoop, last: Option<&str>) -> Option<Self> {
         if !requested() {
             return None;
         }
@@ -214,7 +286,11 @@ impl Desktop {
         #[cfg(not(target_os = "linux"))]
         let state = platform::State;
         let screens = if platform::uses_window(&state) {
-            let screens = displays(el.available_monitors(), None, el.primary_monitor());
+            let last = last.and_then(|id| {
+                el.available_monitors()
+                    .find(|m| platform::display_id(m).as_deref() == Some(id))
+            });
+            let screens = displays(el.available_monitors(), last.as_ref(), el.primary_monitor());
             screens.first()?;
             screens
         } else {
@@ -226,6 +302,7 @@ impl Desktop {
             next_layout: Instant::now() + Duration::from_secs(1),
             next_windows: Instant::now(),
             windows: Vec::new(),
+            crossing: None,
             fullscreen: false,
             interactive: false,
             pressed: false,
@@ -400,6 +477,7 @@ impl Desktop {
             Some(&self.screens[0].0),
             window.primary_monitor(),
         );
+        cancel_disconnected(&mut self.crossing, &screens);
         if screens.is_empty() {
             return false;
         }
@@ -421,7 +499,13 @@ impl Desktop {
 
     // A point in this overlay can be outside it. During a drag use the entire
     // display, so crossing a menu bar or a taskbar doesn't break the grip.
-    pub fn follow(&mut self, window: Option<&Window>, now: Instant, p: Vec2) -> Option<Vec2> {
+    pub fn follow(
+        &mut self,
+        window: Option<&Window>,
+        now: Instant,
+        p: Vec2,
+        dragged: bool,
+    ) -> Option<Vec2> {
         let window = window?;
         let from = self.area();
         let (i, at) = self
@@ -430,6 +514,12 @@ impl Desktop {
             .enumerate()
             .skip(1)
             .find_map(|(i, (_, area))| Some((i, from.crossing(p, *area)?)))?;
+        self.crossing = Some(Crossing {
+            from: self.screens[0].0.clone(),
+            to: self.screens[i].0.clone(),
+            settled: now + SETTLE,
+            dragged,
+        });
         self.screens.swap(0, i);
         self.place(window, now);
         Some(at)
@@ -569,6 +659,9 @@ mod platform {
     pub(super) fn work_area(_: &winit::monitor::MonitorHandle) -> Option<WorkArea> {
         None
     }
+    pub(super) fn display_id(_: &winit::monitor::MonitorHandle) -> Option<String> {
+        None
+    }
     pub(super) fn cursor(_: &State, _: &WorkArea) -> Option<Vec2> {
         None
     }
@@ -659,6 +752,74 @@ mod tests {
             main.crossing(at + Vec2::Y * 1800., below),
             Some(Vec2::new(60., 115.))
         );
+    }
+
+    fn crossing(to: u8, at: Instant, dragged: bool) -> Option<Crossing<u8>> {
+        Some(Crossing {
+            from: 1,
+            to,
+            settled: at + SETTLE,
+            dragged,
+        })
+    }
+
+    #[test]
+    fn adding_uses_the_latest_move_without_saving_it_early() {
+        let start = Instant::now();
+        let next = start + Duration::from_millis(100);
+        // The first pet moved last. Both are still waiting for the layout to settle.
+        let mut moves = [crossing(3, next, false), crossing(2, start, true)];
+        let all = || vec![1, 2, 3];
+        assert_eq!(
+            latest_display(moves.iter_mut(), DisplayUse::Add, all),
+            Some(3)
+        );
+        assert_eq!(
+            latest_display(moves.iter_mut(), DisplayUse::Save(next), || panic!()),
+            None
+        );
+        let later = DisplayUse::Save(next + SETTLE);
+        assert_eq!(latest_display(moves.iter_mut(), later, all), Some(3));
+        assert_eq!(latest_display(moves.iter_mut(), later, || panic!()), None);
+    }
+
+    #[test]
+    fn quitting_early_keeps_a_drag_but_not_a_window_moved_by_an_unplug() {
+        let now = Instant::now();
+        let next = now + Duration::from_secs(1);
+        let quit = DisplayUse::Quit(next);
+        let all = || vec![1, 2, 3];
+        let mut automatic = [crossing(2, now, false)];
+        assert_eq!(latest_display(automatic.iter_mut(), quit, all), None);
+        let mut drags = [crossing(3, next, true), crossing(2, now, true)];
+        assert_eq!(latest_display(drags.iter_mut(), quit, all), Some(3));
+        for remaining in [vec![1, 3], vec![2, 3]] {
+            let mut drag = [crossing(2, now, true)];
+            assert_eq!(latest_display(drag.iter_mut(), quit, || remaining), None);
+        }
+    }
+
+    #[test]
+    fn losing_either_monitor_cancels_the_move_even_if_it_comes_back() {
+        let now = Instant::now();
+        let area = screen(0, 0, 1200, 800, 1.);
+        let all = || vec![1, 2, 3];
+        let later = DisplayUse::Save(now + SETTLE);
+        for left in [[(1, area), (3, area)], [(2, area), (3, area)]] {
+            let mut moves = [crossing(2, now, true)];
+            cancel_disconnected(&mut moves[0], &left);
+            assert_eq!(latest_display(moves.iter_mut(), later, all), None);
+        }
+
+        // Adding a pet can see the disconnect before the next layout refresh.
+        let mut moves = [crossing(2, now, true), crossing(3, now + SETTLE, false)];
+        let remaining = || vec![1, 2];
+        assert_eq!(
+            latest_display(moves.iter_mut(), DisplayUse::Add, remaining),
+            Some(2)
+        );
+        assert_eq!(latest_display(moves.iter_mut(), later, all), Some(2));
+        assert_eq!(latest_display(moves.iter_mut(), DisplayUse::Add, all), None);
     }
 
     #[test]
