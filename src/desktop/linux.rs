@@ -343,7 +343,7 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 connection.root(),
                 connection.atom(&format!("_GTK_WORKAREAS_D{current}")),
             );
-            let inside = |v: &&[c_ulong]| {
+            let inside = |v: &&[c_ulong; 4]| {
                 let (x, y) = (
                     v[0] as i32 - monitor_origin.x,
                     v[1] as i32 - monitor_origin.y,
@@ -352,10 +352,8 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                     && (0..monitor_size.height as i32).contains(&y)
             };
             let work = connection.cardinals(connection.root(), connection.atom("_NET_WORKAREA"));
-            let Some(values) = each
-                .chunks_exact(4)
-                .find(inside)
-                .or_else(|| work.get(current * 4..current * 4 + 4))
+            let Some(values) = (each.as_chunks().0.iter().find(inside))
+                .or_else(|| work.as_chunks().0.get(current))
             else {
                 return fallback;
             };
