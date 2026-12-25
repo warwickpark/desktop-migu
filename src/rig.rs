@@ -6,6 +6,8 @@ use gltf::animation::util::ReadOutputs;
 use std::{collections::HashMap, ops::Range};
 
 const MODEL: &[u8] = include_bytes!("../assets/models/miku-plush.glb");
+const SANTA: &[u8] = include_bytes!("../assets/models/santa.glb");
+const HAT: usize = 9;
 // Reference dimensions for interactions and framing. The GLB supplies the pose scales.
 pub const HEAD_SCALE: f32 = 1.14;
 pub const BODY_SCALE: f32 = 0.82;
@@ -99,6 +101,8 @@ pub struct Fabric {
     pub part: u32,
     pub mat: u32,
     pub print_uv: [f32; 2],
+    // Blender material properties: separate outline and printed reverse.
+    pub print_style: [u32; 2],
 }
 pub struct Part {
     pub vertices: Range<usize>,
@@ -143,6 +147,8 @@ struct Leg {
 }
 
 pub struct Rig {
+    pub santa: bool,
+    bell_pin: Option<Vec3>,
     legs: [Leg; 2],
     pub rest: Pose,
     pub order: Vec<usize>,
@@ -185,6 +191,16 @@ fn decode(data: &[u8]) -> Result<Picture> {
 }
 impl Rig {
     pub fn load() -> Result<Self> {
+        Self::read_model(None)
+    }
+    pub fn for_christmas(santa: bool) -> Result<Self> {
+        if !santa {
+            return Self::load();
+        }
+        let outfit = gltf::Gltf::from_slice(SANTA)?;
+        Self::read_model(Some(&outfit))
+    }
+    fn read_model(outfit: Option<&gltf::Gltf>) -> Result<Self> {
         let doc = gltf::Gltf::from_slice(MODEL)?;
         let bin = doc.blob.as_deref().context("No binary section")?;
         let read = |_: gltf::Buffer<'_>| Some(bin);
@@ -242,9 +258,43 @@ impl Rig {
                 }),
             "Expected the Miku Plush rig with a separate waist ribbon"
         );
-        // Follow the exported base-color textures, independent of file names.
+        // Blender tags replacement meshes with their original panel. The
+        // wardrobe shares the plush rig and clips, independent of export order.
+        let mut panels = HashMap::new();
+        let mut bell_pin = None;
+        if let Some(suit) = outfit {
+            let bytes = suit.blob.as_deref().context("Missing wardrobe data")?;
+            for mesh in suit.meshes() {
+                let props: serde_json::Value = serde_json::from_str(
+                    mesh.extras()
+                        .as_ref()
+                        .context("Missing wardrobe properties")?
+                        .get(),
+                )?;
+                let part: usize = serde_json::from_value(props["panel"].clone())?;
+                ensure!(part < mesh_ids.len(), "Unknown wardrobe panel {part}");
+                if part == TIE {
+                    let pin: [f32; 3] = serde_json::from_value(props["swingPivot"].clone())?;
+                    bell_pin = Some(Vec3::from(pin));
+                }
+                ensure!(
+                    panels.insert(part, (mesh, bytes)).is_none(),
+                    "Duplicate wardrobe panel {part}"
+                );
+            }
+            ensure!(
+                bell_pin.is_some() && panels.contains_key(&VEST),
+                "Incomplete Santa outfit"
+            );
+        }
+        let panel = |part: usize| -> Result<_> {
+            if let Some(replacement) = panels.get(&part) {
+                return Ok(replacement.clone());
+            }
+            Ok((doc.meshes().nth(part).context("Missing panel")?, bin))
+        };
         let print = |part: usize| -> Result<Picture> {
-            let mesh = doc.meshes().nth(part).context("Missing printed mesh")?;
+            let (mesh, bin) = panel(part)?;
             let material = mesh.primitives().next().context("Empty mesh")?.material();
             let tex = material
                 .pbr_metallic_roughness()
@@ -258,8 +308,9 @@ impl Rig {
         };
         let images = [print(FACE)?, print(VEST)?];
         let (mut fabric, mut skin, mut indices, mut parts) = (vec![], vec![], vec![], vec![]);
-        for m in doc.meshes() {
-            let part = m.index();
+        for part in 0..doc.meshes().len() {
+            let (m, bin) = panel(part)?;
+            let read = |_: gltf::Buffer<'_>| Some(bin);
             let v0 = skin.len();
             let i0 = indices.len();
             let (key, count) = key_range(part);
@@ -283,6 +334,17 @@ impl Rig {
             for prim in m.primitives() {
                 let r = prim.reader(read);
                 let mat = prim.material();
+                let mut slot = mat.index().context("Missing fabric material")? as u32;
+                let mut print_style = [0; 2];
+                if let Some(extras) = mat.extras() {
+                    let props: serde_json::Value = serde_json::from_str(extras.get())?;
+                    // A wardrobe export can reorder the shared fabric slots.
+                    if let Some(id) = props.get("fabricSlot") {
+                        slot = serde_json::from_value(id.clone())?;
+                    }
+                    print_style = ["separateOutline", "printedBack"]
+                        .map(|key| u32::from(props[key].as_bool().unwrap_or(false)));
+                }
                 let base = mat.pbr_metallic_roughness();
                 let uv_index = base
                     .base_color_texture()
@@ -337,8 +399,9 @@ impl Rig {
                         uv,
                         contour,
                         part: part as u32,
-                        mat: mat.index().unwrap() as u32,
+                        mat: slot,
                         print_uv,
+                        print_style,
                     });
                     skin.push(Weight {
                         bind: p.into(),
@@ -449,6 +512,8 @@ impl Rig {
             }
         });
         Ok(Self {
+            santa: outfit.is_some(),
+            bell_pin,
             legs,
             rest,
             parent,
@@ -520,6 +585,19 @@ impl Rig {
         for &(dst, src, weight) in &self.cushions {
             let delta = self.rest.nodes[src].r.inverse() * p.nodes[src].r;
             p.nodes[dst].r = self.rest.nodes[dst].r * Quat::IDENTITY.slerp(delta, weight);
+        }
+    }
+    pub fn swing_bell(&self, g: &[Mat4], points: &mut [Vec3], angle: f32) {
+        // The top ring of the Santa panel is sewn to the chest. Swing both
+        // the shell and its clapper around that pin, in the plane of the cape.
+        let Some(anchor) = self.bell_pin else { return };
+        let bell = self.parts[TIE].vertices.clone();
+        let (node, inv) = self.joints[self.skin[bell.start].joints[0] as usize];
+        let chest = g[node] * inv;
+        let pin = chest.transform_point3(anchor);
+        let swing = Quat::from_axis_angle(chest.z_axis.truncate().normalize(), angle);
+        for p in &mut points[bell] {
+            *p = pin + swing * (*p - pin);
         }
     }
     pub fn deform(&self, p: &Pose, g: &[Mat4], out: &mut [Vec3]) {
@@ -606,6 +684,15 @@ impl Rig {
     pub fn triangle(&self, pts: &[Vec3], tri: usize) -> [Vec3; 3] {
         [0, 1, 2].map(|k| pts[self.indices[tri + k] as usize])
     }
+    // The Christmas belt replaces the side ribbon. Keep the ribbon's contact
+    // geometry for posing, but exclude it from drawing and picking.
+    pub fn visible_indices(&self) -> &[u32] {
+        if self.santa {
+            &self.indices[..self.parts[WAIST_RIBBON].indices.start]
+        } else {
+            &self.indices
+        }
+    }
     // Orthographic screen picking on the *final* deformed mesh, frontmost triangle wins.
     pub fn pick(&self, p: &[Vec3], q: Vec2) -> Option<Hit> {
         self.pick_near(p, q, 0.)
@@ -615,6 +702,9 @@ impl Rig {
         let mut near = f32::NEG_INFINITY;
         let mut hit = None;
         for (part, panel) in self.parts.iter().enumerate() {
+            if panel.indices.start >= self.visible_indices().len() {
+                break;
+            }
             let (mut lo, mut hi) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
             for v in &p[panel.vertices.clone()] {
                 lo = lo.min(v.truncate());
@@ -677,7 +767,12 @@ impl Rig {
                     best = distance;
                     near = depth;
                     hit = Some(Hit {
-                        part,
+                        // Stroking the hat is still a pat on the head.
+                        part: if self.santa && (HAT..VEST).contains(&part) {
+                            CAP
+                        } else {
+                            part
+                        },
                         pos,
                         tri,
                         bary,

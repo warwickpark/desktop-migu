@@ -12,6 +12,7 @@ pub struct Settings {
     pub sound: bool,
     pub tutorial_done: bool,
     pub size_percent: u16,
+    santa_off_year: Option<i32>,
 }
 
 impl Default for Settings {
@@ -20,6 +21,7 @@ impl Default for Settings {
             sound: true,
             tutorial_done: false,
             size_percent: DEFAULT_SIZE,
+            santa_off_year: None,
         }
     }
 }
@@ -56,6 +58,15 @@ impl Settings {
             .unwrap_or(SIZES[0])
     }
 
+    // None hides the menu item. An unchecked item stays available all day.
+    pub fn santa_for(&self, christmas: Option<i32>) -> Option<bool> {
+        christmas.map(|year| self.santa_off_year != Some(year))
+    }
+
+    pub fn toggle_santa(&mut self, year: i32) {
+        self.santa_off_year = (self.santa_off_year != Some(year)).then_some(year);
+    }
+
     fn parse(text: &str) -> (Self, Option<String>) {
         let value: Value = serde_json::from_str(text).unwrap_or_default();
         let default = Self::default();
@@ -63,6 +74,9 @@ impl Settings {
         let settings = Self {
             sound: get("sound", default.sound),
             tutorial_done: get("tutorial_done", default.tutorial_done),
+            santa_off_year: value["santa_off_year"]
+                .as_i64()
+                .and_then(|year| i32::try_from(year).ok()),
             size_percent: value["size_percent"]
                 .as_u64()
                 .and_then(|size| u16::try_from(size).ok())
@@ -80,6 +94,7 @@ impl Settings {
                 "tutorial_done": self.tutorial_done,
                 "size_percent": self.size_percent,
                 "display": display,
+                "santa_off_year": self.santa_off_year,
             })
         )
     }
@@ -116,6 +131,7 @@ mod tests {
             sound: false,
             tutorial_done: true,
             size_percent: 150,
+            santa_off_year: Some(2026),
         };
         assert_eq!(
             Settings::parse(&s.text(Some("DP-2"))),
@@ -124,6 +140,22 @@ mod tests {
         for text in ["", "{", "[]", r#"{"sound": 3}"#, r#"{"display": 3}"#] {
             assert_eq!(Settings::parse(text), (Settings::default(), None));
         }
+    }
+
+    #[test]
+    fn santa_can_be_switched_back_on_and_resets_next_christmas() {
+        let (mut prefs, _) = Settings::parse(r#"{"sound":false}"#);
+        assert_eq!(prefs.santa_for(None), None);
+        assert_eq!(prefs.santa_for(Some(2026)), Some(true));
+        prefs.toggle_santa(2026);
+        let (mut reopened, _) = Settings::parse(&prefs.text(None));
+        assert_eq!(reopened.santa_for(Some(2026)), Some(false));
+        assert_eq!(reopened.santa_for(None), None);
+        assert_eq!(reopened.santa_for(Some(2027)), Some(true));
+        reopened.toggle_santa(2026);
+        let (enabled, _) = Settings::parse(&reopened.text(None));
+        assert_eq!(enabled.santa_for(Some(2026)), Some(true));
+        assert!(!enabled.sound);
     }
 
     #[test]

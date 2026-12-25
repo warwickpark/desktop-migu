@@ -1,5 +1,6 @@
 // Wayland hides the pointer and other windows from applications. This tells
-// Desktop Migu where they are, and nothing else: no titles, names or contents.
+// Desktop Migu, and no other program, where they are and whether the primary
+// mouse button is down. Titles, names and contents stay here.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -9,7 +10,6 @@ import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
@@ -38,26 +38,9 @@ const INTERFACE = `
   </interface>
 </node>`;
 
-// The Shell loads this extension from a package that holds no program. The
-// script beside this file builds and installs it.
-const SETUP = {
-    ko: ['밐빵이 앱을 설치해 주세요',
-        '확장은 준비됐어요. 설치 스크립트를 실행하면 밐빵이가 나타나요.',
-        '터미널에서 설치', '명령 복사'],
-    en: ['Install the Desktop Migu app',
-        'The extension is ready. Run the install script and Migu will appear.',
-        'Install in Terminal', 'Copy Command'],
-    ja: ['ふわのアプリをインストールしてください',
-        '拡張機能の準備ができました。スクリプトを実行すると、ふわが現れます。',
-        '端末でインストール', 'コマンドをコピー'],
-    zh: ['请安装 Fufu 应用',
-        '扩展已就绪。运行安装脚本后，Fufu 就会出现。',
-        '在终端中安装', '复制命令'],
-};
-
 export default class MiguExtension extends Extension {
     enable() {
-        this._pets = new Set();
+        this._pets = new Map();
         this._trusted ??= new Set();
         this._service = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._service.export(Gio.DBus.session, PATH);
@@ -73,15 +56,9 @@ export default class MiguExtension extends Extension {
         this._locked = false;
         if (returning)
             return;
-        // Tray icons and Xwayland are only there once the Shell has started.
-        if (Main.layoutManager._startingUp) {
-            this._started = Main.layoutManager.connect('startup-complete', () => {
-                this._stopWaiting();
-                this._launch();
-            });
-        } else {
+        // Whether she comes at login is up to her own setting.
+        if (!Main.layoutManager._startingUp)
             this._launch();
-        }
     }
 
     // Extensions are also disabled while the screen is locked. The app keeps
@@ -93,11 +70,12 @@ export default class MiguExtension extends Extension {
             Gio.DBus.session.emit_signal(null, PATH, BUS_NAME, 'Chosen',
                 new GLib.Variant('(s)', ['leave']));
         }
-        this._stopWaiting();
-        this._notice?.destroy();
         this._hideMenu();
         global.display.disconnect(this._created);
         this._created = null;
+        // The same windows survive a screen lock and are adopted again on unlock.
+        for (const [window, handler] of this._pets)
+            window.disconnect(handler);
         this._pets = null;
         this._over = null;
         Gio.DBus.session.unown_name(this._name);
@@ -106,65 +84,20 @@ export default class MiguExtension extends Extension {
         this._service = null;
     }
 
-    // If she is already here, the app notices and does nothing.
+    // If she is already here in a window, the app notices the extension and moves
+    // to the desktop by itself.
     _launch() {
-        const apps = Shell.AppSystem.get_default();
-        const app = apps.lookup_app(`${APP_ID}.desktop`);
-        if (app) {
-            try {
-                // Opening the app again would add one more of her.
-                const context = global.create_app_launch_context(0, -1);
-                context.setenv('MIGU_CALLED', '1');
-                app.get_app_info().launch([], context);
-            } catch (e) {
-                console.error(`Desktop Migu did not start: ${e.message}`);
-            }
+        if (global.get_window_actors().some(actor => this._own(actor.meta_window)))
             return;
+        const app = Shell.AppSystem.get_default().lookup_app(`${APP_ID}.desktop`);
+        try {
+            // She may be hidden. Opening the app again would add one more of her.
+            const context = global.create_app_launch_context(0, -1);
+            context.setenv('MIGU_CALLED', '1');
+            app?.get_app_info().launch([], context);
+        } catch (e) {
+            console.error(`Desktop Migu did not start: ${e.message}`);
         }
-        this._installed = apps.connect('installed-changed', () => {
-            if (!apps.lookup_app(`${APP_ID}.desktop`))
-                return;
-            this._stopWaiting();
-            this._notice?.destroy();
-            this._launch();
-        });
-        this._askToInstall();
-    }
-
-    _stopWaiting() {
-        if (this._started)
-            Main.layoutManager.disconnect(this._started);
-        if (this._installed)
-            Shell.AppSystem.get_default().disconnect(this._installed);
-        this._started = this._installed = null;
-    }
-
-    _askToInstall() {
-        const language = GLib.get_language_names()[0].slice(0, 2);
-        const [title, body, install, copy] = SETUP[language] ?? SETUP.en;
-        const command = `sh ${GLib.shell_quote(`${this.path}/install.sh`)}`;
-        const gicon = Gio.icon_new_for_string(`${this.path}/icon.png`);
-        const source = new MessageTray.Source({title: this.metadata.name, icon: gicon});
-        Main.messageTray.add(source);
-        // It stays on screen until it is answered or closed.
-        this._notice = new MessageTray.Notification({
-            source, title, body, gicon,
-            urgency: MessageTray.Urgency.CRITICAL,
-        });
-        this._notice.connect('destroy', () => (this._notice = null));
-        this._notice.addAction(install, () => {
-            try {
-                Gio.AppInfo.create_from_commandline(command, this.metadata.name,
-                    Gio.AppInfoCreateFlags.NEEDS_TERMINAL)
-                    .launch([], global.create_app_launch_context(0, -1));
-            } catch (e) {
-                // No terminal that GLib knows. The command works in any other.
-                Main.notifyError(this.metadata.name, command);
-            }
-        });
-        this._notice.addAction(copy, () => St.Clipboard.get_default()
-            .set_text(St.ClipboardType.CLIPBOARD, command));
-        source.addNotification(this._notice);
     }
 
     _own(window) {
@@ -174,11 +107,11 @@ export default class MiguExtension extends Extension {
     // She lives on the desktop, not on the workspace where she started. Her
     // tutorial is a normal window and stays where it is.
     _adopt(window) {
-        if (this._own(window) &&
+        if (!this._pets.has(window) && this._own(window) &&
             window.get_window_type() === Meta.WindowType.UTILITY) {
             window.stick();
-            this._pets.add(window);
-            window.connect('unmanaged', () => this._pets?.delete(window));
+            const handler = window.connect('unmanaged', () => this._pets.delete(window));
+            this._pets.set(window, handler);
         }
     }
 
@@ -190,7 +123,7 @@ export default class MiguExtension extends Extension {
             return;
         const hit = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
         let over = null;
-        for (const pet of this._pets) {
+        for (const pet of this._pets.keys()) {
             const actor = pet.get_compositor_private();
             if (hit && actor?.contains(hit))
                 over = pet;
@@ -246,9 +179,12 @@ export default class MiguExtension extends Extension {
 
     PointerAsync(_, invocation) {
         this._answer(invocation, () => {
-            const [x, y, buttons] = global.get_pointer();
+            const [x, y, state] = global.get_pointer();
             this._aim(x, y);
-            return new GLib.Variant('(iiu)', [x, y, buttons]);
+            const scale = this._scale();
+            // Which other buttons and keys are held is none of her business.
+            return new GLib.Variant('(iiu)', [Math.round(x * scale), Math.round(y * scale),
+                state & Clutter.ModifierType.BUTTON1_MASK]);
         });
     }
 
@@ -257,8 +193,20 @@ export default class MiguExtension extends Extension {
             new GLib.Variant('(a(tiiiibb))', [this._windows()]));
     }
 
-    // From front to back, in stage pixels.
+    // Xwayland has its own, larger pixels on a scaled display. Her window knows
+    // how many of them make up one of the stage.
+    _scale() {
+        const window = this._pets.keys().next().value ?? global.get_window_actors()
+            .map(actor => actor.meta_window).find(each => this._own(each));
+        const frame = window?.get_frame_rect();
+        if (frame?.width && window.stage_to_protocol_rect)
+            this._factor = window.stage_to_protocol_rect(frame).width / frame.width;
+        return this._factor ?? 1;
+    }
+
+    // From front to back, in the pixels of Xwayland.
     _windows() {
+        const scale = this._scale();
         const windows = [];
         for (const actor of global.get_window_actors().reverse()) {
             const window = actor.meta_window;
@@ -269,7 +217,9 @@ export default class MiguExtension extends Extension {
                 !window.located_on_workspace(
                     global.workspace_manager.get_active_workspace()))
                 continue;
-            const {x, y, width, height} = window.get_frame_rect();
+            const frame = window.get_frame_rect();
+            const [x, y, width, height] = [frame.x, frame.y, frame.width, frame.height]
+                .map(value => Math.round(value * scale));
             const fullscreen = window.is_fullscreen();
             windows.push([window.get_id(), x, y, width, height, fullscreen,
                 fullscreen || type === Meta.WindowType.NORMAL]);
@@ -277,8 +227,7 @@ export default class MiguExtension extends Extension {
         return windows;
     }
 
-    // The app asks for this only if nothing shows its usual tray icon. It sends
-    // the whole menu again when a choice changes.
+    // The app sends the whole menu again when a choice changes.
     ShowMenuAsync([entries], invocation) {
         this._answer(invocation, app => {
             this._showMenu(app, entries);
@@ -297,8 +246,8 @@ export default class MiguExtension extends Extension {
             this._watch = Gio.DBus.session.watch_name(app,
                 Gio.BusNameWatcherFlags.NONE, null, () => this._hideMenu());
         }
-        for (const [id, , , state] of entries)
-            this._items.get(id)?.show(state === 1);
+        for (const [id, label, , state] of entries)
+            this._items.get(id)?.show(state, label);
     }
 
     _addMenu(entries) {
@@ -321,11 +270,22 @@ export default class MiguExtension extends Extension {
             if (!id)
                 menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
             else if (state < 0)
-                menu.addAction(label, () => this._choose(id));
+                this._action(menu, id, label);
             else
                 menu.addMenuItem(group ? this._option(id, label) : this._switch(id, label));
         }
         Main.panel.addToStatusArea(this.uuid, this._button);
+    }
+
+    // The update item says how far it has come, and waits while it is busy.
+    _action(menu, id, label) {
+        const item = menu.addAction(label, () => this._choose(id));
+        this._items.set(id, {
+            show: (state, text) => {
+                item.label.text = text;
+                item.setSensitive(state !== -2);
+            },
+        });
     }
 
     // One of several, such as a size.
@@ -333,8 +293,8 @@ export default class MiguExtension extends Extension {
         const item = new PopupMenu.PopupMenuItem(label);
         item.connect('activate', () => this._choose(id));
         this._items.set(id, {
-            show: on => item.setOrnament(
-                on ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE),
+            show: state => item.setOrnament(
+                state ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE),
         });
         return item;
     }
@@ -349,9 +309,9 @@ export default class MiguExtension extends Extension {
                 this._choose(id);
         });
         this._items.set(id, {
-            show: on => {
-                current = on;
-                item.setToggleState(on);
+            show: state => {
+                current = state === 1;
+                item.setToggleState(current);
             },
         });
         return item;

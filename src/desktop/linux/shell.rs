@@ -16,12 +16,13 @@ const PATIENCE: Duration = Duration::from_secs(1);
 pub const SIZE: &str = "size:";
 const WINDOWS: Duration = Duration::from_millis(40);
 
-/// Position in root pixels, and the X11 button mask.
+/// Position in root pixels, and the X11 mask of the primary button.
 pub type Pointer = (i32, i32, u32);
 /// Id, x, y, width, height, fullscreen, and whether she can sit on it.
 pub type Frame = (u64, i32, i32, i32, i32, bool, bool);
 /// What the panel menu sends back, its label, the submenu it belongs to if any,
-/// and whether it is checked: 0 or 1, or -1 for a plain item. A line has no id.
+/// and whether it is checked: 0 or 1, -1 for a plain item, or -2 for one that
+/// cannot be chosen now. A line has no id.
 pub type Entry = (String, String, String, i32);
 
 #[derive(Default)]
@@ -42,13 +43,18 @@ pub struct Shell {
     wake: Condvar,
 }
 
+// On X11 she needs no help. On Wayland she can only follow it with Xwayland.
+fn useful() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    set("WAYLAND_DISPLAY") && set("DISPLAY")
+}
+
 /// Connects once. `None` without the extension or outside a Wayland session.
 pub fn get() -> Option<&'static Arc<Shell>> {
     static SHELL: OnceLock<Option<Arc<Shell>>> = OnceLock::new();
     SHELL
         .get_or_init(|| {
-            let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-            if !set("WAYLAND_DISPLAY") || !set("DISPLAY") {
+            if !useful() {
                 return None;
             }
             let shell = match Shell::connect() {
@@ -70,12 +76,44 @@ pub fn get() -> Option<&'static Arc<Shell>> {
         .as_ref()
 }
 
+/// She opened in a window because there was no extension. Tell her once there is
+/// one that answers.
+pub fn wait_for_extension(proxy: Proxy) {
+    if !useful() || get().is_some() {
+        return;
+    }
+    thread::spawn(move || {
+        let wait = || -> zbus::Result<()> {
+            let connection = Connection::session()?;
+            let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
+            let changes = bus.receive_name_owner_changed_with_args(&[(0, NAME)])?;
+            // It may have come before anyone was listening.
+            if Shell::connect().is_ok() {
+                return Ok(());
+            }
+            for change in changes {
+                if change.args()?.new_owner().is_some() && Shell::connect().is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(zbus::Error::InputOutput(Arc::new(
+                std::io::ErrorKind::ConnectionAborted.into(),
+            )))
+        };
+        if wait().is_ok() {
+            let _ = proxy.send_event(Command::ToDesktop);
+        }
+    });
+}
+
 impl Shell {
     fn connect() -> zbus::Result<Self> {
+        Self::on(connection::Builder::session()?)
+    }
+
+    fn on(bus: connection::Builder) -> zbus::Result<Self> {
         let shell = Self {
-            connection: connection::Builder::session()?
-                .method_timeout(PATIENCE)
-                .build()?,
+            connection: bus.method_timeout(PATIENCE).build()?,
             state: Default::default(),
             wake: Condvar::new(),
         };
@@ -115,7 +153,7 @@ impl Shell {
             }
             state.wanted = false;
             let stale = std::mem::take(&mut state.stale);
-            let menu = state.menu.clone().filter(|_| stale);
+            let menu = state.menu.as_ref().filter(|_| stale).cloned();
             drop(state);
 
             let pointer = self.ask_pointer();
@@ -173,8 +211,27 @@ impl Shell {
         self.wake.notify_one();
     }
 
+    /// The menu goes away with the extension. One that comes back between two
+    /// questions leaves no other trace, so watch for its name.
+    fn restore_menu(self: &Arc<Self>) -> zbus::Result<()> {
+        let bus = zbus::blocking::fdo::DBusProxy::new(&self.connection)?;
+        let changes = bus.receive_name_owner_changed_with_args(&[(0, NAME)])?;
+        let shell = self.clone();
+        thread::spawn(move || {
+            for change in changes {
+                if change.args().is_ok_and(|args| args.new_owner().is_some()) {
+                    let mut state = shell.state();
+                    state.stale = state.menu.is_some();
+                    shell.wake.notify_one();
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Pass on what is chosen from the panel menu, and leave with the extension.
     pub fn listen(self: &Arc<Self>, proxy: Proxy) -> zbus::Result<()> {
+        self.restore_menu()?;
         let source = zbus::blocking::Proxy::new(&self.connection, NAME, PATH, NAME)?;
         let chosen = source.receive_signal("Chosen")?;
         let shell = self.clone();
@@ -182,7 +239,9 @@ impl Shell {
             for message in chosen {
                 let command = match message.body().deserialize::<&str>() {
                     Ok("sound") => Command::ToggleSound,
-                    Ok("add") => Command::Add,
+                    Ok("santa") => Command::ToggleSanta,
+                    Ok("startup") => Command::ToggleStartup,
+                    Ok("update") => Command::Update,
                     Ok("remove") => Command::Remove,
                     Ok("quit") => Command::Quit,
                     // The Shell also restarts an extension when another one is
@@ -210,5 +269,84 @@ impl Shell {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Child, Command as Process, Stdio},
+        sync::mpsc,
+    };
+
+    struct Bus(Child, String);
+
+    impl Bus {
+        fn start() -> Self {
+            let mut child = Process::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut address = String::new();
+            let mut out = BufReader::new(child.stdout.take().unwrap());
+            out.read_line(&mut address).unwrap();
+            Self(child, address.trim().into())
+        }
+
+        fn connect(&self) -> connection::Builder<'_> {
+            connection::Builder::address(self.1.as_str()).unwrap()
+        }
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    struct Extension(mpsc::Sender<Vec<Entry>>);
+
+    #[zbus::interface(name = "net.mercen.migu.Shell")]
+    impl Extension {
+        fn pointer(&self) -> Pointer {
+            (1, 2, 0)
+        }
+        fn windows(&self) -> Vec<Frame> {
+            vec![]
+        }
+        fn show_menu(&self, menu: Vec<Entry>) {
+            self.0.send(menu).unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "requires dbus-daemon"]
+    fn a_quick_extension_restart_brings_the_menu_back() {
+        let bus = Bus::start();
+        let (sender, menus) = mpsc::channel();
+        let extension = bus.connect().serve_at(PATH, Extension(sender)).unwrap();
+        let extension = extension.name(NAME).unwrap().build().unwrap();
+        let shell = Arc::new(Shell::on(bus.connect()).unwrap());
+        shell.restore_menu().unwrap();
+        let worker = shell.clone();
+        thread::spawn(move || worker.run());
+
+        let next = || menus.recv_timeout(Duration::from_secs(5));
+        let menu = vec![("quit".into(), "Quit".into(), String::new(), -1)];
+        shell.show_menu(menu.clone());
+        assert_eq!(next().unwrap(), menu);
+        for _ in 0..3 {
+            // No question falls in between, so none of them fails.
+            extension.release_name(NAME).unwrap();
+            extension.request_name(NAME).unwrap();
+            assert_eq!(next().unwrap(), menu);
+            assert!(shell.ask_pointer().is_ok());
+        }
+        // Once each time is enough.
+        assert!(menus.recv_timeout(Duration::from_millis(300)).is_err());
     }
 }

@@ -31,6 +31,10 @@ install -m 644 packaging/linux/70-migu-mouse.rules "$package/70-migu-mouse.rules
 install -m 644 assets/icons/icon-256.png "$package/net.mercen.migu-256.png"
 install -m 644 assets/icons/icon-512.png "$package/net.mercen.migu-512.png"
 install -m 755 packaging/linux/install.sh "$package/install.sh"
+install -m 755 packaging/linux/install-gnome.sh "$package/install-gnome.sh"
+mkdir "$package/migu@mercen.net"
+install -m 644 gnome/migu@mercen.net/metadata.json gnome/migu@mercen.net/extension.js \
+  "$package/migu@mercen.net/"
 
 # Stage under the temporary directory so a previous dist/ tree cannot become
 # part of a fresh archive.

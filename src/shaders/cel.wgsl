@@ -27,12 +27,13 @@ struct Panel {
     @location(1) contour: vec3<f32>,
     @location(2) @interpolate(flat) id: u32,
     @location(3) @interpolate(flat) mat: u32,
-    @location(4) print_uv: vec2<f32>
+    @location(4) print_uv: vec2<f32>,
+    @location(5) @interpolate(flat) print_style: vec2<u32>
 };
 
 @vertex fn figure(@location(0) point:vec3<f32>, @location(1) uv:vec2<f32>,
     @location(2) contour:vec3<f32>, @location(3) id:u32, @location(4) mat:u32,
-    @location(5) print_uv:vec2<f32>) -> Panel {
+    @location(5) print_uv:vec2<f32>, @location(6) print_style:vec2<u32>) -> Panel {
     var v: Panel;
     v.pos=vec4((point.xy-frame.center.xy)*2./frame.size.y,0.5-point.z*0.14,1.);
     if id==1u || id==2u {
@@ -40,6 +41,7 @@ struct Panel {
     }
     v.uv=uv;
     v.print_uv=print_uv;
+    v.print_style=print_style;
     v.contour=contour;
     v.id=id;
     v.mat=mat;
@@ -212,8 +214,9 @@ struct GBuffer { @location(0) color:vec4<f32>, @location(1) surface:vec4<f32> };
 @fragment fn flats(v:Panel,@builtin(front_facing) outside:bool)->GBuffer{
     let t=v.contour;
     let id=v.id;
-    // The inside of the skirt and the sewn facing share one contour.
-    if (id==11u && v.mat==5u && t.x>0.5) || (id==13u && !outside)
+    // Only the skirt fabric has a dark lining. The belt and pom-poms
+    // share its mesh and must keep their own colours on both sides.
+    if (id==11u && v.mat==5u && t.x>0.5) || (id==13u && v.print_style.y==0u && !outside)
         || (id==18u && t.x<0.165 && t.y<0.62) {
         let lining=textureLoad(fabric_print,vec2<i32>(0),0);
         return GBuffer(lining,vec4(25.,0.,0.,1.));
@@ -231,6 +234,9 @@ struct GBuffer { @location(0) color:vec4<f32>, @location(1) surface:vec4<f32> };
     if id==11u && v.mat==6u {label=23u;}
     if id>=14u && id<=17u {label=15u+(id%2u);}
     if id==18u && t.z>0.21 && t.y<0.575 {label=24u;}
+    // Materials marked for a separate outline keep their seam against
+    // adjacent panels even when both use the same colour.
+    if v.print_style.x!=0u {label=26u+v.mat;}
     var out:GBuffer;
     out.color=vec4(c,1.);
     out.surface=vec4(f32(label),v.pos.z,0.,1.);
@@ -320,10 +326,10 @@ fn composite(pos:vec2<f32>)->vec4<f32>{
         }
     }
     let aa=max(0.5,0.67*px);
-    // Keep the dark and mint print legible inside the narrow waist ribbon.
+    // Keep the ribbon legible even on a small desktop pet.
     // The outer half of its contour still uses the full silhouette width.
-    let ribbon=textureLoad(labels,vec2<i32>(p),0).x==22.;
-    let stroke=select(radius,radius*0.42,ribbon);
+    let label=textureLoad(labels,vec2<i32>(p),0).x;
+    let stroke=select(radius,radius*0.42,label==22.);
     let fill=smoothstep(stroke-aa,stroke+aa,sqrt(best));
     let d=px*0.273;
     let surface=(paper(p+vec2(d,d))+paper(p+vec2(-d,d))

@@ -91,7 +91,6 @@ command=$(printf '%s' "$executable" | sed 's/[\\$`"]/\\&/g; s/\\/\\\\/g; s/%/%%/
 try_exec=$(printf '%s' "$executable" | sed 's/\\/\\\\/g')
 while IFS= read -r line; do
   case "$line" in
-    "Exec=migu --tutorial") printf 'Exec="%s" --tutorial\n' "$command" ;;
     Exec=*) printf 'Exec="%s"\n' "$command" ;;
     TryExec=*) printf 'TryExec=%s\n' "$try_exec" ;;
     *) printf '%s\n' "$line" ;;

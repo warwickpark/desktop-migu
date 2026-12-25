@@ -30,11 +30,12 @@ pub enum Sound {
     Rustle,
     Skip,
     Slip,
+    Jingle,
 }
 use Sound::*;
 const SOUNDS: &[Sound] = &[
     Pad, Scurry, Kick, Catch, Boing, Plop, Tumble, Stomp, Poke, Squeeze, Flick, Flutter, Twinkle,
-    Heart, Notice, Huff, Sulk, Rustle, Skip, Slip,
+    Heart, Notice, Huff, Sulk, Rustle, Skip, Slip, Jingle,
 ];
 
 #[derive(Default)]
@@ -218,6 +219,14 @@ fn make(sound: Sound) -> Vec<f32> {
             c.felt(0, 142, 3300., 0.55);
             c.pip(0, 201, [777., 560., 171.], 0.79);
             0.186
+        }
+        Jingle => {
+            // One dry bell strike, mono 48 kHz signed little-endian PCM.
+            c.0 = include_bytes!("../assets/foley/santa-bell.s16le")
+                .chunks_exact(2)
+                .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32)
+                .collect();
+            0.19
         }
     };
     let top = c.0.iter().copied().map(f32::abs).fold(0., f32::max);

@@ -1,7 +1,7 @@
 {
   "uuid": "migu@mercen.net",
   "name": "Desktop Migu",
-  "description": "Desktop Migu, a 3D pet, on GNOME. Turn it on to call her and off to send her away. The app is installed separately; the extension shows how.",
-  "url": "https://github.com/warwickpark/desktop-migu-gnome",
+  "description": "Desktop Migu, a 3D pet, on GNOME. Turn it on to call her and off to send her away. The app is installed separately.",
+  "url": "https://github.com/mercen-lee/desktop-migu",
   "shell-version": ["46", "47", "48", "49", "50", "51"]
 }

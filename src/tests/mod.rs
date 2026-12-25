@@ -66,7 +66,179 @@ fn check(p: &Pet) {
 }
 #[test]
 fn imported_animation_drape_and_contacts() {
-    let r = rig();
+    check_animations(rig());
+}
+
+#[test]
+fn santa_outfit_keeps_the_plush_animation_and_interactions() -> anyhow::Result<()> {
+    let santa = Rig::for_christmas(true)?;
+    assert!(santa.santa && !rig().santa);
+    assert_eq!(santa.ids, rig().ids);
+    assert_eq!(santa.parts.len(), rig().parts.len());
+    assert_eq!(rig().visible_indices().len(), rig().indices.len());
+    for sleeve in rig::SLEEVES {
+        let indices = santa.parts[sleeve].indices.clone();
+        assert!(!indices.is_empty() && indices.end <= santa.visible_indices().len());
+    }
+    // Keep both hands, but no bare upper arm under the moving cape.
+    let skin = &santa.skin[santa.parts[rig::SKIN].vertices.clone()];
+    for side in [-1., 1.] {
+        let mut arm = skin.iter().filter(|v| v.bind.x * side > 0.16).peekable();
+        assert!(arm.peek().is_some());
+        assert!(arm.all(|v| v.bind.y < 0.58));
+    }
+    assert_eq!(
+        santa.visible_indices().len(),
+        santa.parts[rig::WAIST_RIBBON].indices.start
+    );
+    check_animations(&santa);
+
+    let mut p = pet();
+    p.brain.manual = true;
+    p.brain.enter(Stand);
+    steps(&mut p, 8);
+    let frame = p.frame;
+    let top = p.drawing.bounds().1.y;
+    p.change_outfit(&santa);
+    assert_eq!(p.frame, frame);
+    assert_eq!(p.brain.act, Stand);
+    assert_eq!(p.drawing.points.len(), santa.skin.len());
+    assert!(p.drawing.bounds().1.y > top + 0.1);
+    let q = Vec2::new(p.brain.x, top + 0.05);
+    assert_eq!(p.drawing.pick(&santa, q).unwrap().part, rig::CAP);
+    p.brain.manual = false;
+    p.moved(&santa, q, 1.);
+    p.button(&santa, true, 1.);
+    assert!(!p.can_change_outfit());
+    p.button(&santa, false, 1.1);
+    for _ in 0..24 {
+        p.step(&santa);
+        check(&p);
+    }
+    assert!(p.can_change_outfit());
+    p.change_outfit(rig());
+    assert_eq!(p.drawing.points.len(), rig().skin.len());
+    p.step(rig());
+    check(&p);
+    Ok(())
+}
+
+#[test]
+fn santa_boot_fleece_stays_above_the_red_upper() -> anyhow::Result<()> {
+    let r = Rig::for_christmas(true)?;
+    let print = &r.images[1];
+    let [width, height] = print.size;
+    for boot in rig::BOOTS {
+        let vertices = &r.skin[r.parts[boot].vertices.clone()];
+        let bottom = vertices.iter().map(|v| v.bind.y).fold(f32::MAX, f32::min);
+        let top = vertices.iter().map(|v| v.bind.y).fold(f32::MIN, f32::max);
+        let mut cuff = false;
+        // The sole and upper can both have correct vertex colours while
+        // the UVs between them cross the white cuff on the texture.
+        for tri in r.indices[r.parts[boot].indices.clone()].as_chunks::<3>().0 {
+            for k in 0..3 {
+                let (a, b) = (tri[k] as usize, tri[(k + 1) % 3] as usize);
+                let start = Vec2::from(r.fabric[a].print_uv);
+                let end = Vec2::from(r.fabric[b].print_uv);
+                for step in 0..=8 {
+                    let t = step as f32 / 8.;
+                    let uv = start.lerp(end, t) * Vec2::new(width as f32, height as f32);
+                    let i = 4 * (uv.y as usize * width as usize + uv.x as usize);
+                    if print.pixels[i..i + 3].iter().all(|&c| c > 210) {
+                        let y = r.skin[a].bind.lerp(r.skin[b].bind, t).y;
+                        assert!(y > (top + bottom) * 0.5, "white seam on boot {boot} at {y}");
+                        cuff = true;
+                    }
+                }
+            }
+        }
+        assert!(cuff);
+    }
+    Ok(())
+}
+
+#[test]
+fn santa_bell_swings_rings_on_a_tap_and_settles() -> anyhow::Result<()> {
+    use foley::Sound::{Jingle, Pad};
+    let r = &Rig::for_christmas(true)?;
+    let mut p = Pet::new(r, 987654321, View::new(1024, 704, 1.).limits());
+    p.brain.manual = true;
+    p.brain.view_angle = Some(0.);
+    p.brain.enter(Stand);
+    for _ in 0..24 {
+        p.step(r);
+        assert_ne!(p.effects.cue.sound(), Some(Jingle));
+    }
+    let bell = r.parts[rig::TIE].vertices.clone();
+    let (lo, hi) = rig::bounds(&p.drawing.points[bell.clone()]);
+    // Keep the flared lower rim and enough depth to read in profile.
+    let shell = &r.skin[bell.clone()];
+    let (min, max) = shell.iter().fold((Vec3::MAX, Vec3::MIN), |(min, max), v| {
+        (min.min(v.bind), max.max(v.bind))
+    });
+    let size = max - min;
+    assert!((0.85..1.1).contains(&(size.z / size.x)));
+    let crown = shell.iter().filter(|v| v.bind.y > (min.y + max.y) * 0.5);
+    assert!(crown.map(|v| v.bind.x.abs()).fold(0., f32::max) < 0.42 * size.x);
+    let height = |&i: &usize| r.skin[i].bind.y;
+    let pin = bell
+        .clone()
+        .max_by(|a, b| height(a).total_cmp(&height(b)))
+        .unwrap();
+    let tip = bell.min_by(|a, b| height(a).total_cmp(&height(b))).unwrap();
+    let center = p.drawing.screen_point((lo + hi) * 0.5);
+    assert_eq!(p.drawing.pick(r, center).unwrap().part, rig::TIE);
+    p.moved(r, center, 1.);
+    p.button(r, true, 1.);
+    p.button(r, false, 1.08);
+    let mut last = p.effects.cue;
+    let mut strikes = Vec::new();
+    let mut footfalls = 0;
+    let mut swing = (0_f32, 0_f32);
+    for (action, frames) in [(Poke, 18), (Walk, 40), (Stand, 32)] {
+        if action != Poke {
+            p.brain.enter(action);
+        }
+        assert_eq!(p.brain.act, action);
+        for _ in 0..frames {
+            p.step(r);
+            if action == Walk {
+                let dx = p.drawing.points[tip].x - p.drawing.points[pin].x;
+                swing = (swing.0.min(dx), swing.1.max(dx));
+            }
+            assert!(
+                !p.collisions
+                    .iter()
+                    .any(|&(a, b)| [a, b].contains(&rig::TIE))
+            );
+            let cue = p.effects.cue;
+            if cue != last {
+                match cue.sound() {
+                    Some(Jingle) => strikes.push(p.frame),
+                    Some(Pad) => footfalls += 1,
+                    _ => {}
+                }
+                last = cue;
+            }
+        }
+        if action == Poke {
+            assert_eq!(strikes.len(), 1);
+        }
+    }
+    assert!(swing.0 < -0.015 && swing.1 > 0.015, "{swing:?}");
+    assert_eq!(footfalls, 4);
+    assert!(strikes.len() >= 4 && strikes.windows(2).all(|w| w[1] - w[0] >= 8));
+    assert!(strikes.last().unwrap() + 20 < p.frame);
+    p.change_outfit(rig());
+    p.brain.enter(Walk);
+    for _ in 0..24 {
+        p.step(rig());
+        assert_ne!(p.effects.cue.sound(), Some(Jingle));
+    }
+    Ok(())
+}
+
+fn check_animations(r: &Rig) {
     let mut contacts = contact::Contacts::new(r);
     let mut pts = vec![Vec3::ZERO; r.skin.len()];
     let mut frames = 0;

@@ -292,7 +292,8 @@ impl Renderer {
             &vec![0; rig.skin.len() * 12],
         );
         let attributes = buf(BufferUsages::VERTEX, bytemuck::cast_slice(&rig.fabric));
-        let indices = buf(BufferUsages::INDEX, bytemuck::cast_slice(&rig.indices));
+        let visible = rig.visible_indices();
+        let indices = buf(BufferUsages::INDEX, bytemuck::cast_slice(visible));
         // Share the ink function and frame uniform, including the optional
         // boiling phase, between the figure and the comic marks.
         let shader = d.create_shader_module(ShaderModuleDescriptor {
@@ -459,7 +460,7 @@ impl Renderer {
                 VertexBufferLayout {
                     array_stride: size_of::<Fabric>() as u64,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![1=>Float32x2,2=>Float32x3,3=>Uint32,4=>Uint32,5=>Float32x2],
+                    attributes: &vertex_attr_array![1=>Float32x2,2=>Float32x3,3=>Uint32,4=>Uint32,5=>Float32x2,6=>Uint32x2],
                 },
             ],
             &[TextureFormat::Rgba8Unorm, TextureFormat::Rg16Float],
@@ -544,7 +545,7 @@ impl Renderer {
             positions,
             attributes,
             indices,
-            count: rig.indices.len() as u32,
+            count: visible.len() as u32,
         }
     }
     pub fn paint(

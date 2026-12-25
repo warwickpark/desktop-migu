@@ -2,8 +2,8 @@
 //! twin-tails have a separate world-space solver in tails.rs.
 use crate::{
     acting::Acting,
-    brain::{Brain, DT},
-    rig::{BANG, Pose, Rig},
+    brain::{Action, Brain, DT},
+    rig::{BANG, Pose, Rig, TIE},
 };
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
@@ -13,6 +13,43 @@ use serde_json::Value;
 pub const GRAVITY: f32 = 12.8;
 pub const SUBSTEPS: usize = 120 / crate::timing::FPS;
 pub const H: f32 = DT / SUBSTEPS as f32;
+
+#[derive(Default)]
+pub struct Bell {
+    pub angle: f32,
+    velocity: f32,
+    last_peak: f32,
+    height: f32,
+    cooldown: f32,
+}
+impl Bell {
+    // The cape rocks with the shoulders. Let the bell lag behind, and ring
+    // only when the clapper has travelled far enough to hit the other side.
+    pub fn tick(&mut self, b: &Brain, a: &Acting, turn: f32) -> Option<f32> {
+        let lift = a.height - self.height;
+        self.height = a.height;
+        let target = (-7.2 * a.roll - turn.sin() + 4. * lift * b.side).clamp(-0.42, 0.42);
+        if b.act == Action::Poke && b.t <= DT && b.dent.is_some_and(|h| h.part == TIE) {
+            self.velocity = -6. * b.side;
+        }
+        self.cooldown = (self.cooldown - DT).max(0.);
+        let mut strike = None;
+        for _ in 0..SUBSTEPS {
+            let old = self.velocity;
+            self.velocity += (152. * (target - self.angle) - 8. * self.velocity) * H;
+            if old.signum() != self.velocity.signum() {
+                let travel = (self.angle - self.last_peak).abs();
+                self.last_peak = self.angle;
+                if travel > 0.22 && self.angle.abs() > 0.15 && self.cooldown <= 0. {
+                    strike = Some(self.angle);
+                    self.cooldown = 0.42;
+                }
+            }
+            self.angle = (self.angle + self.velocity * H).clamp(-0.56, 0.56);
+        }
+        strike
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Interval<'a> {

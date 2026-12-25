@@ -333,7 +333,9 @@ impl Contacts {
         for panel in [
             SKIRT, VEST, TIE, SLEEVES[0], SLEEVES[1], LEGS[0], BOOTS[0], TAILS[0],
         ] {
-            if self.overlaps(r, p, WAIST_RIBBON, panel) {
+            // The Santa belt hides the old ribbon. Its buried seam must not
+            // force the whole outfit back to the unsimulated pose every tick.
+            if !r.santa && self.overlaps(r, p, WAIST_RIBBON, panel) {
                 bad.push((WAIST_RIBBON, panel));
             }
         }

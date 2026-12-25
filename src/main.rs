@@ -4,6 +4,7 @@ mod acting;
 mod audio;
 mod autostart;
 mod brain;
+mod calendar;
 mod company;
 mod contact;
 mod desktop;
@@ -300,6 +301,7 @@ impl Stage {
         mut desktop: Option<Desktop>,
         lesson: Option<Arc<Window>>,
         settings: Settings,
+        santa: bool,
         language: Option<Language>,
         others: &[Stage],
     ) -> Result<Self> {
@@ -346,7 +348,8 @@ impl Stage {
                 adapter
             };
             let (device, queue) = adapter.request_device(&Default::default()).await?;
-            (adapter, device, queue, Rc::new(Rig::load()?))
+            let rig = Rig::for_christmas(santa)?;
+            (adapter, device, queue, Rc::new(rig))
         };
         let mut pane = Pane::new(home, surface, &adapter, &device, transparent)?;
         let mut waiting = None;
@@ -1184,6 +1187,8 @@ fn stage(
 }
 struct App {
     stages: Vec<Stage>,
+    santa: Option<bool>,
+    next_calendar_check: Instant,
     // Also carry the group across a Wayland restart after losing an output.
     launch_count: usize,
     company: company::Company,
@@ -1197,6 +1202,44 @@ struct App {
     error: Option<anyhow::Error>,
 }
 impl App {
+    fn check_calendar(&mut self, now: Instant, christmas: Option<i32>) {
+        self.next_calendar_check = now + Duration::from_secs(1);
+        let setting = self.settings.santa_for(christmas);
+        // The item must disappear at midnight even if the outfit was already off.
+        if self.santa != setting {
+            self.santa = setting;
+            self.sync_tray();
+        }
+        let santa = setting.unwrap_or(false);
+        if self.stages.first().is_none_or(|s| s.rig.santa == santa)
+            || self.stages.iter().any(|s| !s.pet.can_change_outfit())
+        {
+            return;
+        }
+        let rig = match Rig::for_christmas(santa) {
+            Ok(rig) => Rc::new(rig),
+            Err(e) => {
+                eprintln!("Could not change Migu's outfit: {e:#}");
+                self.next_calendar_check = now + Duration::from_secs(60);
+                return;
+            }
+        };
+        for stage in &mut self.stages {
+            let renderer = &stage.renderer;
+            let mut next = Renderer::new(
+                renderer.d.clone(),
+                renderer.q.clone(),
+                &rig,
+                stage.pane.config.format,
+            );
+            next.frugal = renderer.frugal;
+            stage.renderer = next;
+            stage.rig = rig.clone();
+            stage.pet.change_outfit(&rig);
+            stage.pane.request_redraw();
+        }
+    }
+
     fn sync_tray(&self) {
         if let Some(tray) = &self.tray {
             tray.set_state(
@@ -1204,6 +1247,7 @@ impl App {
                 self.start_on_login,
                 self.stages.len() > 1,
                 self.updates.status(),
+                self.santa,
             );
         }
     }
@@ -1292,6 +1336,7 @@ impl App {
             desktop,
             lesson.map(Arc::new),
             self.settings,
+            self.santa.unwrap_or(false),
             tutorial.then(Language::system),
             &self.stages,
         ))?;
@@ -1335,6 +1380,15 @@ impl ApplicationHandler<Command> for App {
                 self.settings.sound = !self.settings.sound;
                 self.save_settings();
             }
+            Command::ToggleSanta => {
+                // A native menu can stay open across midnight.
+                let christmas = calendar::christmas_year();
+                if let Some(year) = christmas {
+                    self.settings.toggle_santa(year);
+                    self.settings.save(self.display.as_deref());
+                }
+                return self.check_calendar(Instant::now(), christmas);
+            }
             Command::SetSize(percent) => {
                 if settings::SIZES.contains(&percent) && percent != self.settings.size_percent {
                     self.settings.size_percent = percent;
@@ -1355,6 +1409,12 @@ impl ApplicationHandler<Command> for App {
                 if self.updates.finish(self.stages.len()) {
                     return el.exit();
                 }
+            }
+            // Only a new process can move from Wayland to Xwayland.
+            #[cfg(target_os = "linux")]
+            Command::ToDesktop => {
+                self.error = Some(desktop::Lost.into());
+                return el.exit();
             }
             Command::Quit => return el.exit(),
         }
@@ -1385,14 +1445,7 @@ impl ApplicationHandler<Command> for App {
         ) {
             Ok(tray) => {
                 self.tray = Some(tray);
-                // The original's releases know nothing of the Shell extension.
-                #[cfg(target_os = "linux")]
-                let offered = desktop::shell::get().is_none();
-                #[cfg(not(target_os = "linux"))]
-                let offered = true;
-                if offered {
-                    self.updates.check(&self.proxy);
-                }
+                self.updates.check(&self.proxy);
                 self.sync_tray();
             }
             Err(e) => eprintln!("No tray icon: {e}"),
@@ -1445,7 +1498,9 @@ impl ApplicationHandler<Command> for App {
     fn exiting(&mut self, el: &ActiveEventLoop) {
         self.remember_display(el, DisplayUse::Quit(Instant::now()));
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.launch_count = self.stages.len();
+        if !self.stages.is_empty() {
+            self.launch_count = self.stages.len();
+        }
         self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -1453,11 +1508,17 @@ impl ApplicationHandler<Command> for App {
             return;
         }
         let now = Instant::now();
+        if now >= self.next_calendar_check {
+            self.check_calendar(now, calendar::christmas_year());
+        }
         if self.updates.due(now) {
             self.updates.check(&self.proxy);
             self.sync_tray();
         }
-        let mut wake = self.updates.next_check();
+        let mut wake = self.next_calendar_check;
+        if let Some(update) = self.updates.next_check() {
+            wake = wake.min(update);
+        }
         for s in &mut self.stages {
             if now >= s.next {
                 let result = if s.hidden {
@@ -1474,7 +1535,7 @@ impl ApplicationHandler<Command> for App {
                 }
             }
             if !s.hidden || s.desktop.is_some() {
-                wake = Some(wake.map_or(s.next, |at| at.min(s.next)));
+                wake = wake.min(s.next);
             }
         }
         if !self.settings.tutorial_done && self.stages.iter().any(|s| s.settings.tutorial_done) {
@@ -1483,7 +1544,7 @@ impl ApplicationHandler<Command> for App {
         }
         self.remember_display(el, DisplayUse::Save(now));
         self.company.update(&mut self.stages, now);
-        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        el.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 }
 fn main() -> Result<()> {
@@ -1530,8 +1591,14 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     reopen::install(event_loop.create_proxy());
     instance.listen(event_loop.create_proxy());
+    #[cfg(target_os = "linux")]
+    if desktop::requested() {
+        desktop::shell::wait_for_extension(event_loop.create_proxy());
+    }
     let mut app = App {
         stages: Vec::new(),
+        santa: settings.santa_for(calendar::christmas_year()),
+        next_calendar_check: Instant::now(),
         launch_count: update::launch_count(),
         company: company::Company::default(),
         tray: None,

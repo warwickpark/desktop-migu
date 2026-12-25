@@ -1,72 +1,3 @@
-# Desktop Migu · GNOME Wayland 포크
-
-[mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu)를 포크한 GNOME Wayland용 버전입니다.
-
-**작은 창 안이 아니라 바탕화면 전체가 밐빵이의 놀이터입니다.** 원본은 GNOME Wayland에서 정해진 창 안에서만 놀지만, 여기서는 바탕화면을 돌아다니고, 열어 둔 창 위에 앉고, 다른 모니터로도 데려갈 수 있습니다. 여러 마리를 함께 불러도 됩니다.
-
-캐릭터와 앱은 모두 원작자의 작업이며, 원본 README는 [아래](#desktop-migu)에 영어로 있습니다. [한국어판](README.ko.md)도 있습니다.
-
-| 창 위에 앉기 | 커서에 매달려 그네 타기 |
-| :---: | :---: |
-| <img src="docs/images/sit.webp" alt="GNOME 텍스트 편집기 창 위에 앉아 있는 밐빵이" width="400"> | <img src="docs/images/swing.webp" alt="마우스 커서에 매달려 웃고 있는 밐빵이" width="400"> |
-
-<img src="docs/images/together.webp" alt="GNOME 텍스트 편집기 창 위에 함께 있는 밐빵이 세 마리. 하나는 앉아 있고 둘은 마주 보고 있음" width="810">
-
-## 원본과 다른 점
-
-- **바탕화면 전체에서 놀기**: 작은 셸 확장이 커서와 창의 위치를 알려 주어 GNOME Wayland에서도 창 밖으로 나옵니다. 원본은 KDE Plasma, Hyprland, niri 같은 다른 Wayland 환경의 바탕화면은 지원하지만 GNOME에서는 창 모드로 열립니다.
-- **상단 막대 메뉴**: 트레이 아이콘을 보여 주는 확장이 없으면 크기, 소리, 홈페이지, 부르기와 돌려보내기, 종료 메뉴가 상단 막대에 나타납니다.
-
-  <img src="docs/images/menu.webp" alt="상단 막대의 밐빵이 아이콘을 눌러 연 메뉴. 크기, 효과음, 공식 홈페이지, 한 마리 더 부르기, 한 마리 돌려보내기, 밐빵이 종료가 있음" width="300">
-
-- **확장으로 켜고 끄기**: 확장을 켜면 밐빵이가 나타나고 끄면 사라집니다. 로그인할 때도 함께 시작하므로 원본의 자동 실행 메뉴는 보이지 않습니다. 앱이 없으면 설치 방법을 알려 줍니다.
-- **여러 마리 부르기**: 메뉴의 **한 마리 더 부르기**로 늘리고 **한 마리 돌려보내기**로 줄입니다. 앱을 한 번 더 열어도 늘어납니다. 마리마다 CPU 코어 하나의 4분의 1 정도를 더 씁니다. 확장을 껐다 켜면 한 마리로 돌아옵니다.
-- **업데이트 안내 없음**: 원본의 새 버전에는 이 확장 지원이 없으므로, 확장을 쓰는 동안에는 업데이트를 확인하지 않습니다. 업데이트는 아래 방법으로 직접 합니다.
-- **소리 출력**: Linux에서는 PipeWire나 PulseAudio를 먼저 사용해 시스템에서 고른 출력 장치로 소리가 납니다. Arch Linux처럼 PipeWire의 ALSA 장치가 기본으로 들어 있으면 `pipewire-alsa`가 없어도 됩니다.
-
-## GNOME에서 실행하기
-
-이 포크는 빌드된 파일을 배포하지 않습니다. 아래 원본 README의 다운로드 파일에는 이 변경이 들어 있지 않으니 소스에서 빌드하세요. [Rust 1.95 이상과 Cargo](https://rustup.rs/), ALSA, X11, Wayland, xkbcommon 개발 라이브러리, Xwayland가 필요합니다.
-
-1. 저장소를 받아 앱과 확장을 설치합니다. 현재 사용자에게만 설치하며 관리자 권한은 필요하지 않습니다.
-
-   ```sh
-   git clone https://github.com/warwickpark/desktop-migu-gnome.git
-   cd desktop-migu-gnome
-   tools/install-linux.sh
-   tools/install-gnome.sh
-   ```
-
-2. 로그아웃했다가 다시 로그인합니다.
-3. 밐빵이가 나타납니다. 메뉴에서 종료했다면 앱 목록에서 **Desktop Migu**를 열거나 확장을 껐다 켜세요. 튜토리얼은 앱 아이콘을 오른쪽 클릭하면 다시 볼 수 있습니다.
-
-업데이트하려면 저장소를 새로 받은 뒤 두 설치 스크립트를 다시 실행하고, 확장이 바뀌었다면 재로그인하세요. 앱은 `tools/uninstall-linux.sh`로, 확장은 `gnome-extensions uninstall migu@mercen.net`으로 지웁니다.
-
-### 확장 패키지로 설치하기
-
-`tools/package-gnome.sh`는 커밋하고 푸시한 상태에서 `dist/migu@mercen.net.shell-extension.zip`을 만듭니다. 이 파일만 있으면 저장소 없이 설치할 수 있습니다.
-
-1. `gnome-extensions install migu@mercen.net.shell-extension.zip`을 실행하고 재로그인한 뒤 확장을 켭니다.
-2. 앱이 없다는 알림에서 **터미널에서 설치**를 누릅니다. 확장과 같은 버전의 소스를 받아 빌드하며, 끝나면 밐빵이가 나타납니다. 빌드에 필요한 도구가 없으면 Fedora, Ubuntu, Arch Linux에서는 물어본 뒤 설치하며, 이때만 관리자 암호가 필요합니다. 다른 배포판에서는 무엇이 필요한지 알려 줍니다.
-
-   <img src="docs/images/notice.webp" alt="밐빵이 앱을 설치해 달라는 GNOME 알림과 터미널에서 설치, 명령 복사 버튼" width="450">
-
-확장을 업데이트한 뒤 앱도 맞추려면 `sh ~/.local/share/gnome-shell/extensions/migu@mercen.net/install.sh`를 실행하세요. 받은 소스는 `~/.cache/desktop-migu`에 남으며 지워도 됩니다.
-
-### 고친 코드 실행하기
-
-확장은 설치된 앱에만 답하므로 `cargo run`으로 실행하면 창 모드로 열립니다. 고친 코드를 바탕화면에서 보려면 밐빵이를 종료하고 `tools/install-linux.sh`로 설치한 뒤 다시 여세요. 그래도 창 모드로 열리면 `gnome-extensions info migu@mercen.net`으로 확장이 켜져 있는지 확인하세요.
-
-## 알아둘 점
-
-- GNOME 51.2에서 확인했습니다. 확장은 GNOME 46\~51에 설치할 수 있지만, 현재 버전을 46\~50에서 확인하지는 않았습니다.
-- 화면 배율 100%를 기준으로 만들었습니다. 다른 배율에서는 위치가 어긋날 수 있습니다.
-- 한 번에 모니터 하나에서만 놀고, 전체 화면 앱이 켜져 있는 동안에는 숨습니다. 앱을 켜면 주 모니터에서 시작합니다. 혼자 걸어서 다른 모니터로 가거나, 다른 모니터에서 부를 때 오지는 않습니다.
-- 확장은 설치된 밐빵이에게만 커서와 창의 위치를 알려 줍니다. 창 제목과 앱 이름은 내보내지 않습니다. 같은 사용자로 실행되는 다른 프로그램을 완전히 막는 보안 장치는 아닙니다.
-- GNOME이 아닌 환경에서는 원본과 똑같이 동작합니다. 확장은 필요하지 않습니다.
-
----
-
 # Desktop Migu
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
@@ -166,6 +97,18 @@ On compositors such as niri that don’t expose global cursor coordinates, Migu 
 - **Device permissions matter.** systemd’s `uaccess` grants the active user read and write access to those devices. Migu opens them read-only, but other programs running under the same account can use those permissions too.
 - To remove the rule, quit Migu and run the installer with `--remove-input-access`. If access persists, reconnect the device or restart your system, then check again with `migu --check-input`.
 
+#### Migu on GNOME Wayland
+
+GNOME doesn’t tell apps where the cursor and other windows are, so Migu needs a small Shell extension. Install the app, run this from the repository root, then log out and back in. In a release archive, run `./install-gnome.sh` instead. It targets GNOME 46 or later.
+
+```sh
+tools/install-gnome.sh
+```
+
+Turn the extension on to call Migu and off to send her away. If she’s already playing in a window, she moves to the desktop with everyone she’s with. To start her at login, turn that on in her menu. Her menu appears in the GNOME top bar. Launch with `--windowed` to keep Migu in a window independent of the extension. The extension reports only cursor and window positions and whether the primary mouse button is down, never titles or contents. It answers only the installed app, so a build that isn’t installed opens in a window. This isn’t a complete barrier against other programs running as the same user.
+
+The app updater doesn’t update the extension. To update it, run the installer from the new release and log out and back in. If you change the display scale and dragging or sitting on windows stops lining up, restart Migu.
+
 Linux desktop features depend on your compositor.
 
 | Session | Desktop support |
@@ -173,6 +116,7 @@ Linux desktop features depend on your compositor.
 | niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. With access to a pointing device, she responds to cursor shakes over an empty desktop. |
 | Hyprland | Full desktop support. Migu uses wlr-layer-shell and Hyprland IPC to track windows, global cursor coordinates and full-screen state. |
 | KDE Plasma 6 on Wayland | Full desktop support, including standing on panels. A KWin script reads window positions and global cursor coordinates while Migu is running. |
+| GNOME on Wayland | Runs on Xwayland beside a Shell extension that reads window positions and global cursor coordinates. The extension also calls Migu and sends her away. Without it, she opens in a window. |
 | X11 | Requires a compositor and an EWMH-compatible window manager. |
 | Other Wayland sessions | With wlr-layer-shell, Migu plays on the floor and stays clear of space reserved for panels. She can respond to shakes over an empty desktop with pointing device access, but cannot read window positions or global cursor coordinates. Without wlr-layer-shell, she opens in a window. |
 

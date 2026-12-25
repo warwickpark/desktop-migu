@@ -136,10 +136,19 @@ fn record_pointer_play(
 #[test]
 #[ignore]
 fn export_review() -> Result<()> {
+    export_poses(rig())
+}
+
+#[test]
+#[ignore]
+fn export_santa() -> Result<()> {
+    export_poses(&Rig::for_christmas(true)?)
+}
+
+fn export_poses(r: &Rig) -> Result<()> {
     let root = PathBuf::from(std::env::var("MIGU_OUT")?);
     std::fs::create_dir_all(&root)?;
-    let r = rig();
-    let mut p = pet();
+    let mut p = Pet::new(r, 987654321, View::new(1024, 704, 1.).limits());
     let mut cam = capture::Camera::new(r, 512, 512, 2.23)?;
     for (a, name, angle, t) in [
         (Stand, "standing", 0.04, 0.68),
@@ -158,8 +167,10 @@ fn export_review() -> Result<()> {
         }
         p.brain.manual = true;
         p.brain.view_angle = Some(angle);
-        steps(&mut p, (t * brain::FPS) as usize);
-        cam.view.scale = 251.;
+        for _ in 0..(t * brain::FPS) as usize {
+            p.step(r);
+        }
+        cam.view.scale = if r.santa { 225. } else { 251. };
         let mid = (p.drawing.bounds().0 + p.drawing.bounds().1) * 0.5;
         cam.view.origin = Vec2::new(256. - mid.x * cam.view.scale, 256. + mid.y * cam.view.scale);
         capture::save(

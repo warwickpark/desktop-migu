@@ -141,6 +141,10 @@ fn crown(hit: Hit) -> bool {
     hair(hit.part) || hit.part == FACE
 }
 impl Gesture {
+    pub fn is_down(&self) -> bool {
+        self.down.is_some()
+    }
+
     pub fn cancel(&mut self, b: &mut Brain) {
         *self = Self::default();
         b.lost_pointer();

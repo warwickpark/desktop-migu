@@ -44,7 +44,14 @@ impl Effects {
         self.cue.play(s, volume, pitch);
         self.age = 0;
     }
-    pub fn tick(&mut self, b: &Brain, r: &Rig, drawing: &mut Drawing, chatter: bool) {
+    pub fn tick(
+        &mut self,
+        b: &Brain,
+        r: &Rig,
+        drawing: &mut Drawing,
+        chatter: bool,
+        bell_strike: Option<f32>,
+    ) {
         self.age = self.age.saturating_add(1);
         if self.age >= 4 {
             self.cue.expire();
@@ -315,6 +322,17 @@ impl Effects {
             }
             Cry if at(0.20) => self.sound(S::Sulk, 0.48, 1.16),
             _ => {}
+        }
+        // Keep a simultaneous footfall or impact. A soft swing is quieter
+        // than a full one, with slightly different pitches on either side.
+        if self.age > 0
+            && let Some(angle) = bell_strike
+        {
+            self.sound(
+                S::Jingle,
+                (0.33 + 1.2 * angle.abs()).min(1.),
+                1. + 0.08 * angle,
+            );
         }
         self.art.paint(r, drawing, b);
     }

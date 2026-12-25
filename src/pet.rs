@@ -3,7 +3,7 @@ use crate::{
     brain::{Action::*, Brain, DT, beat, ease},
     contact::Contacts,
     gesture::Gesture,
-    physics::{Capsule, H, Physics, SUBSTEPS},
+    physics::{Bell, Capsule, H, Physics, SUBSTEPS},
     render::Drawing,
     rig::*,
     staging::{Direction, camera},
@@ -31,6 +31,7 @@ pub struct Pet {
     fall_base: Option<f32>,
     suspension: crate::suspension::Suspension,
     physics: Physics,
+    bell: Bell,
     tails: crate::tails::Tails,
     contacts: Contacts,
     pub collisions: Vec<(usize, usize)>,
@@ -43,6 +44,23 @@ pub struct Pet {
     scratch: Vec<Vec3>,
 }
 impl Pet {
+    // A grip or a dent stores a triangle in the current outfit.
+    pub fn can_change_outfit(&self) -> bool {
+        !self.pointer.is_down()
+            && self.brain.hold.is_none()
+            && self.brain.tail_grip.is_none()
+            && self.brain.dent.is_none()
+    }
+
+    pub fn change_outfit(&mut self, r: &Rig) {
+        debug_assert!(self.can_change_outfit());
+        self.contacts = Contacts::new(r);
+        self.bell = Bell::default();
+        self.live.points.resize(r.skin.len(), Vec3::ZERO);
+        self.scratch.resize(r.skin.len(), Vec3::ZERO);
+        self.pose(r);
+    }
+
     pub fn new(r: &Rig, seed: u64, limits: Vec2) -> Self {
         let mut p = Self {
             brain: Brain::new(seed, limits),
@@ -59,6 +77,7 @@ impl Pet {
             fall_base: None,
             suspension: Default::default(),
             physics: Physics::new(r),
+            bell: Bell::default(),
             tails: crate::tails::Tails::new(r),
             contacts: Contacts::new(r),
             collisions: vec![],
@@ -296,6 +315,12 @@ impl Pet {
         self.voice.tick(&self.brain);
         self.frame += 1;
         self.sample(r);
+        let strike = if r.santa {
+            self.bell
+                .tick(&self.brain, &self.cel.as_ref().unwrap().1, self.roll())
+        } else {
+            None
+        };
         self.simulate(r, steps);
         self.publish();
         self.effects.tick(
@@ -303,6 +328,7 @@ impl Pet {
             r,
             &mut self.drawing,
             self.voice.chatter || self.voice.requested_hop,
+            strike,
         );
     }
     pub fn pose(&mut self, r: &Rig) {
@@ -364,6 +390,9 @@ impl Pet {
             None
         };
         let stage = |mesh: &mut [Vec3]| {
+            if r.santa {
+                r.swing_bell(&g, mesh, self.bell.angle);
+            }
             view.stage_mesh(r, mesh);
             if let Some(pin) = mitts {
                 crate::contact::cuffs(r, mesh, pin.x);
